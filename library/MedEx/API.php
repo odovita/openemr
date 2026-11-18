@@ -18,6 +18,8 @@ use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Core\OEGlobalsBag;
+use OpenEMR\Services\Recall\RecallDetails;
+use OpenEMR\Services\Recall\RecallService;
 use OpenEMR\Services\VersionService;
 
 // Events::calculateEvents() needs checkEvent() and Date_Calc, which the background service does not load.
@@ -1433,16 +1435,9 @@ class Events extends Base
      */
     public function save_recall(int $pid, array $saved): void
     {
-        $this->delete_Recall($pid);
         $mysqldate = DateToYYYYMMDD($saved['form_recall_date'] ?? '');
-        $queryINS = "INSERT INTO medex_recalls (r_pid,r_reason,r_eventDate,r_provider,r_facility)
-                        VALUES (?,?,?,?,?)
-                        ON DUPLICATE KEY
-                        UPDATE r_reason=?, r_eventDate=?, r_provider=?,r_facility=?";
-        QueryUtils::sqlStatementThrowException($queryINS, [
-            $pid, $saved['new_reason'] ?? '', $mysqldate, $saved['new_provider'] ?? '', $saved['new_facility'] ?? '',
-            $saved['new_reason'] ?? '', $mysqldate, $saved['new_provider'] ?? '', $saved['new_facility'] ?? '',
-        ]);
+        $details = RecallDetails::fromForm($saved, is_string($mysqldate) ? $mysqldate : '');
+        (new RecallService())->replaceForPatient($pid, $details);
         $query = "UPDATE patient_data
                     SET phone_home=?,phone_cell=?,email=?,
                         hipaa_allowemail=?,hipaa_voice=?,hipaa_allowsms=?,
@@ -1465,22 +1460,7 @@ class Events extends Base
      */
     public function delete_Recall(int $pid, ?int $recallId = null): void
     {
-        if ($recallId !== null) {
-            QueryUtils::sqlStatementThrowException(
-                "DELETE FROM medex_recalls WHERE r_pid = ? AND r_ID = ?",
-                [$pid, $recallId],
-            );
-        } else {
-            QueryUtils::sqlStatementThrowException(
-                "DELETE FROM medex_recalls WHERE r_pid = ?",
-                [$pid],
-            );
-        }
-
-        QueryUtils::sqlStatementThrowException(
-            "DELETE FROM medex_outgoing WHERE msg_pc_eid = ?",
-            ['recall_' . $pid],
-        );
+        (new RecallService())->delete($pid, $recallId);
     }
 
     public function getAge($dob, $asof = '')
