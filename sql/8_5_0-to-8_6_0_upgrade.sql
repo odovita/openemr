@@ -522,3 +522,53 @@ CREATE INDEX `pc_visit_list` ON `openemr_postcalendar_events` (`pc_aid`, `pc_eve
 INSERT INTO `openemr_postcalendar_categories` (`pc_constant_id`, `pc_catname`, `pc_catcolor`, `pc_catdesc`, `pc_recurrtype`, `pc_enddate`, `pc_recurrspec`, `pc_recurrfreq`, `pc_duration`, `pc_end_date_flag`, `pc_end_date_type`, `pc_end_date_freq`, `pc_end_all_day`, `pc_dailylimit`, `pc_cattype`, `pc_active`, `pc_seq`, `aco_spec`)
 SELECT 'visit_list', 'Visit List', '#9ec5fe', 'Provider block holding an untimed, ordered list of patients for the day.', 1, NULL, 'a:5:{s:17:"event_repeat_freq";s:1:"1";s:22:"event_repeat_freq_type";s:1:"4";s:19:"event_repeat_on_num";s:1:"1";s:19:"event_repeat_on_day";s:1:"0";s:20:"event_repeat_on_freq";s:1:"0";}', 0, 28800, 1, 3, 2, 0, 0, 1, 1, COALESCE(MAX(`pc_seq`), 0) + 1, 'encounters|notes' FROM `openemr_postcalendar_categories`;
 #EndIf
+
+-- Recall Board: a patient can have several recalls, and a recall is completed instead of deleted.
+-- The unique key allowed one recall per patient; a plain index on the patient replaces it.
+#IfIndex medex_recalls r_PRACTID
+ALTER TABLE `medex_recalls` DROP INDEX `r_PRACTID`;
+#EndIf
+
+#IfNotIndex medex_recalls r_pid
+CREATE INDEX `r_pid` ON `medex_recalls` (`r_pid`);
+#EndIf
+
+#IfNotColumnTypeDefault medex_recalls r_PRACTID int(11) 0
+ALTER TABLE `medex_recalls` MODIFY `r_PRACTID` int(11) NOT NULL DEFAULT 0;
+#EndIf
+
+#IfMissingColumn medex_recalls r_status
+ALTER TABLE `medex_recalls` ADD `r_status` varchar(20) NOT NULL DEFAULT 'open' COMMENT 'open or done';
+#EndIf
+
+#IfMissingColumn medex_recalls r_completed_at
+ALTER TABLE `medex_recalls` ADD `r_completed_at` datetime DEFAULT NULL COMMENT 'When the recall was marked done';
+#EndIf
+
+#IfMissingColumn medex_recalls r_completed_by
+ALTER TABLE `medex_recalls` ADD `r_completed_by` bigint(20) DEFAULT NULL COMMENT 'users.id of who marked the recall done';
+#EndIf
+
+-- The progress log (phone calls, notes, postcards, labels) now belongs to one recall. Existing
+-- rows are addressed as recall_<pid>, which names exactly one recall while the unique key held.
+#IfMissingColumn medex_outgoing msg_recall_id
+ALTER TABLE `medex_outgoing` ADD `msg_recall_id` int(11) DEFAULT NULL COMMENT 'medex_recalls.r_ID when the row is progress on a recall';
+ALTER TABLE `medex_outgoing` ADD INDEX `msg_recall_id` (`msg_recall_id`);
+UPDATE `medex_outgoing` AS o
+    JOIN `medex_recalls` AS r ON o.`msg_pc_eid` = CONCAT('recall_', r.`r_pid`)
+    SET o.`msg_recall_id` = r.`r_ID`;
+#EndIf
+
+-- Recall Board: Complete Recalls Automatically is off for new installs. A site that already
+-- has recalls keeps today's behaviour, where a newly scheduled appointment clears the recall.
+#IfNotRow globals gl_name rcb_auto_complete
+INSERT INTO `globals` (`gl_name`, `gl_index`, `gl_value`)
+SELECT 'rcb_auto_complete', 0, '1' FROM DUAL
+WHERE EXISTS (SELECT 1 FROM `medex_recalls`);
+#EndIf
+
+-- A recall's progress rows are keyed "recall_<pid>". varchar(11) cut that key off for
+-- patient ids of 10000 and up, so their progress was stored but never found again.
+#IfNotColumnType medex_outgoing msg_pc_eid varchar(20)
+ALTER TABLE `medex_outgoing` MODIFY `msg_pc_eid` varchar(20) NOT NULL;
+#EndIf

@@ -20,6 +20,7 @@ use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\Services\Recall\RecallDetails;
 use OpenEMR\Services\Recall\RecallService;
+use OpenEMR\Services\Recall\RecallStatus;
 use OpenEMR\Services\VersionService;
 
 // Events::calculateEvents() needs checkEvent() and Date_Calc, which the background service does not load.
@@ -520,6 +521,11 @@ class Events extends Base
                             LEFT JOIN patient_data AS pat ON recall.r_pid=pat.pid
                             WHERE (recall.r_eventDate < CURDATE() " . $interval . " INTERVAL " . $timing . " DAY)
                               AND pat.pid > ''
+                              AND recall.r_ID = (
+                                  SELECT first_open.r_ID FROM medex_recalls AS first_open
+                                  WHERE first_open.r_pid = recall.r_pid AND first_open.r_status = 'open'
+                                  ORDER BY first_open.r_eventDate, first_open.r_ID LIMIT 1
+                              )
                             ORDER BY recall.r_eventDate";
                 $result = sqlStatement($query);
 
@@ -1427,17 +1433,24 @@ class Events extends Base
     }
 
     /**
-     * @param int          $pid   Patient id the recall applies to; also used to scope
-     *                            the pre-delete of any prior recall for this patient.
+     * @param int          $pid   Patient id the recall applies to.
      * @param array<mixed> $saved Form fields (typically `$_REQUEST`) for recall
      *                            reason/date/provider/facility + patient contact
      *                            details. `new_pid` is ignored — pass `$pid` instead.
+     *                            With `r_ID` of a recall of this patient that recall is
+     *                            changed; otherwise a new recall is added.
      */
     public function save_recall(int $pid, array $saved): void
     {
         $mysqldate = DateToYYYYMMDD($saved['form_recall_date'] ?? '');
         $details = RecallDetails::fromForm($saved, is_string($mysqldate) ? $mysqldate : '');
-        (new RecallService())->replaceForPatient($pid, $details);
+        $service = new RecallService();
+        $recallId = is_numeric($saved['r_ID'] ?? null) ? (int) $saved['r_ID'] : null;
+        if ($recallId !== null && $service->patientIdOf($recallId) === $pid) {
+            $service->update($recallId, $details);
+        } else {
+            $service->create($pid, $details);
+        }
         $query = "UPDATE patient_data
                     SET phone_home=?,phone_cell=?,email=?,
                         hipaa_allowemail=?,hipaa_voice=?,hipaa_allowsms=?,
@@ -1455,12 +1468,16 @@ class Events extends Base
      * Delete recall rows for a patient. If `$recallId` is provided, only that
      * specific recall row is deleted (still scoped to `$pid` — never deletes a
      * row whose `r_pid` doesn't match). If `$recallId` is null, all recall rows
-     * for the patient are deleted (used by `save_recall()` to clear before
-     * re-insert).
+     * for the patient are deleted.
      */
     public function delete_Recall(int $pid, ?int $recallId = null): void
     {
-        (new RecallService())->delete($pid, $recallId);
+        $service = new RecallService();
+        foreach ($recallId !== null ? [$recallId] : $service->recallIdsOfPatient($pid) as $id) {
+            if ($service->patientIdOf($id) === $pid) {
+                $service->delete($id);
+            }
+        }
     }
 
     public function getAge($dob, $asof = '')
@@ -1965,7 +1982,7 @@ class Display extends Base
         </div>
         <?php
     }
-    public function display_recalls($logged_in)
+    public function display_recalls($logged_in, RecallStatus $rcb_status = RecallStatus::Open)
     {
         global $MedEx;
         global $rcb_selectors;
@@ -1994,7 +2011,7 @@ class Display extends Base
         $patient_id = strip_tags((string) ($_REQUEST['form_patient_id'] ?? ''));
         $patient_name = strip_tags((string) ($_REQUEST['form_patient_name'] ?? ''));
 
-        $recalls = $this->get_recalls(is_string($from_date) ? $from_date : '', is_string($to_date) ? $to_date : '', is_string($rcb_facility) ? $rcb_facility : '', is_string($rcb_provider) ? $rcb_provider : '', $patient_id, $patient_name);
+        $recalls = $this->get_recalls(is_string($from_date) ? $from_date : '', is_string($to_date) ? $to_date : '', is_string($rcb_facility) ? $rcb_facility : '', is_string($rcb_provider) ? $rcb_provider : '', $patient_id, $patient_name, $rcb_status);
 
         $processed = $this->recall_board_process($logged_in, $recalls, $events ?? '');
         ob_start();
@@ -2103,6 +2120,12 @@ class Display extends Base
                                     <input id="form_from_date" name="form_from_date" class="datepicker form-control text-center"
                                         value="<?php echo attr(oeFormatShortDate($from_date)); ?>" />
                                 </div>
+                                <div class="form-group">
+                                    <select class="form-control" id="form_status" name="form_status" onchange="top.restoreSession(); this.form.submit();">
+                                        <option value="<?php echo attr(RecallStatus::Open->value); ?>"><?php echo xlt('Open Recalls'); ?></option>
+                                        <option value="<?php echo attr(RecallStatus::Done->value); ?>" <?php echo $rcb_status === RecallStatus::Done ? 'selected' : ''; ?>><?php echo xlt('Completed Recalls'); ?></option>
+                                    </select>
+                                </div>
                             </div>
                             <div class="col-md-3">
                                 <div class="form-group mb-3">
@@ -2207,14 +2230,16 @@ class Display extends Base
         $content = ob_get_clean();
         echo $content;
     }
-    public function get_recalls(string $from_date = '', string $to_date = '', string $rcb_facility = '', string $rcb_provider = '', string $patient_id = '', string $patient_name = ''): array
+    public function get_recalls(string $from_date = '', string $to_date = '', string $rcb_facility = '', string $rcb_provider = '', string $patient_id = '', string $patient_name = '', RecallStatus $status = RecallStatus::Open): array
     {
         $recalls = [];
 
-        $query = "SELECT * FROM medex_recalls JOIN patient_data AS pat ON pat.pid=medex_recalls.r_pid
-                  WHERE r_eventDate >= ? AND r_eventDate <= ? AND IFNULL(pat.deceased_date,0) = 0";
+        $query = "SELECT medex_recalls.*, pat.*, done_by.fname AS completed_by_fname, done_by.lname AS completed_by_lname
+                  FROM medex_recalls JOIN patient_data AS pat ON pat.pid=medex_recalls.r_pid
+                  LEFT JOIN users AS done_by ON done_by.id = medex_recalls.r_completed_by
+                  WHERE r_status = ? AND r_eventDate >= ? AND r_eventDate <= ? AND IFNULL(pat.deceased_date,0) = 0";
 
-        $params = [$from_date, $to_date];
+        $params = [$status->value, $from_date, $to_date];
 
         if (!empty($rcb_facility)) {
             $query .= " AND r_facility = ?";
@@ -2275,6 +2300,16 @@ class Display extends Base
             if (!empty($show['DONE'])) {
                 continue;
             }
+            $row = is_array($recall) ? $recall : [];
+            $recall_id = is_numeric($row['r_ID'] ?? null) ? (string) (int) $row['r_ID'] : '';
+            $is_open = ($row['r_status'] ?? '') === RecallStatus::Open->value;
+            $due_date = is_string($row['r_eventDate'] ?? null) ? $row['r_eventDate'] : '';
+            $completed_on = is_string($row['r_completed_at'] ?? null) ? substr($row['r_completed_at'], 0, 10) : '';
+            $completed_label = oeFormatShortDate($completed_on);
+            $completed_by = trim(
+                (is_string($row['completed_by_fname'] ?? null) ? $row['completed_by_fname'] : '') . ' '
+                . (is_string($row['completed_by_lname'] ?? null) ? $row['completed_by_lname'] : '')
+            );
             if (empty($show['status'])) {
                 $show['status'] = 'whitish';
             }
@@ -2287,7 +2322,7 @@ class Display extends Base
                  data-pname="' . attr($recall['fname'] . " " . $recall['lname']) . '"
                  data-pid="' . attr($recall['pid']) . '"
                  data-date="' . attr($recall['r_eventDate']) . '"
-                 id="recall_' . attr($recall['pid']) . '" style="display:none;">';
+                 id="recall_' . attr($recall_id) . '" style="display:none;">';
 
             $query = "SELECT cal.pc_eventDate,pat.DOB FROM openemr_postcalendar_events AS cal JOIN patient_data AS pat ON cal.pc_pid=pat.pid WHERE cal.pc_pid =? ORDER BY cal.pc_eventDate DESC LIMIT 1";
             $result2 = sqlQuery($query, [\OpenEMR\Services\AppointmentService::calendarPidOrNull($recall['pid'])]);
@@ -2306,6 +2341,9 @@ class Display extends Base
             echo '</td>';
 
             echo '<td class="divTableCell appt_date">' . text(oeFormatShortDate($recall['r_eventDate']));
+            if ($is_open && $due_date < date('Y-m-d')) {
+                echo ' <span class="badge badge-danger">' . xlt('Overdue') . '</span>';
+            }
             if ($recall['r_reason'] > '') {
                 echo '<br />' . text($recall['r_reason']);
             }
@@ -2346,30 +2384,43 @@ class Display extends Base
             }
             echo '</td>';
 
-            if ($show['postcard'] > '') {
-                echo '<td class="divTableCell text-center postcards">' . text($show['postcard']) . '</td>';
+            // Postcards, labels, phone calls and notes are logged per recall, so the inputs carry the recall id.
+            if (!$is_open) {
+                echo '<td class="divTableCell postcards"></td><td class="divTableCell labels"></td><td class="divTableCell msg_manual"></td><td class="divTableCell msg_resp"></td>';
             } else {
-                echo '<td class="divTableCell text-center postcards"><input type="checkbox" name="postcards" id="postcards[]" value="' . attr($recall['pid']) . '" /></td>';
-            }
+                if ($show['postcard'] > '') {
+                    echo '<td class="divTableCell text-center postcards">' . text($show['postcard']) . '</td>';
+                } else {
+                    echo '<td class="divTableCell text-center postcards"><input type="checkbox" name="postcards" id="postcards[]" value="' . attr($recall_id) . '" /></td>';
+                }
 
-            if ($show['label'] > '') {
-                echo '<td class="divTableCell text-center labels">' . text($show['label']) . '</td>';
-            } else {
-                echo '<td class="divTableCell text-center labels"><input type="checkbox" name="labels" id="labels[]" value="' . attr($recall['pid']) . '" /></td>';
-            }
-            echo '  <td class="divTableCell text-center msg_manual"><span class="fa fa-fw spaced_icon" >
-                        <input type="checkbox" name="msg_phone" id="msg_phone_' . attr($recall['pid']) . '" onclick="process_this(\'phone\',\'' . attr($recall['pid']) . '\',\'' . attr($recall['r_ID']) . '\')" />
-                </span>';
-            echo '    <span data-toggle="tooltip" data-placement="auto" title="' . xla('Scheduling') . '" class="fa fa-calendar-check-o fa-fw" onclick="newEvt(\'' . attr($recall['pid']) . '\',\'\');">
-                </span>';
-            echo '</td>';
+                if ($show['label'] > '') {
+                    echo '<td class="divTableCell text-center labels">' . text($show['label']) . '</td>';
+                } else {
+                    echo '<td class="divTableCell text-center labels"><input type="checkbox" name="labels" id="labels[]" value="' . attr($recall_id) . '" /></td>';
+                }
+                echo '  <td class="divTableCell text-center msg_manual"><span class="fa fa-fw spaced_icon" >
+                            <input type="checkbox" name="msg_phone" id="msg_phone_' . attr($recall_id) . '" onclick="process_this(\'phone\',\'' . attr($recall_id) . '\',\'' . attr($recall_id) . '\')" />
+                    </span>';
+                echo '    <span data-toggle="tooltip" data-placement="auto" title="' . xla('Scheduling') . '" class="fa fa-calendar-check-o fa-fw" onclick="newEvt(\'' . attr($recall['pid']) . '\',\'\');">
+                    </span>';
+                echo '</td>';
 
-            echo '  <td class="divTableCell text-left msg_resp">';
-            //    if phone call made show each in progress
-            echo '<textarea onblur="process_this(\'notes\',\'' . attr($recall['pid']) . '\',\'' . attr($recall['r_ID']) . '\');" name="msg_notes" id="msg_notes_' . attr($recall['pid']) . '" style="width:90%;height:30px;">' . nl2br(text($recall['NOTES'])) . '</textarea>';
-            echo '</td>';
+                echo '  <td class="divTableCell text-left msg_resp">';
+                //    if phone call made show each in progress
+                echo '<textarea onblur="process_this(\'notes\',\'' . attr($recall_id) . '\',\'' . attr($recall_id) . '\');" name="msg_notes" id="msg_notes_' . attr($recall_id) . '" style="width:90%;height:30px;">' . nl2br(text($recall['NOTES'])) . '</textarea>';
+                echo '</td>';
+            }
             echo '  <td class="divTableCell text-left msg_resp">
-            <i class="top_right_corner fa fa-times" onclick="delete_Recall(\'' . attr($recall['pid']) . '\',\'' . attr($recall['r_ID']) . '\')"></i> ';
+            <i class="top_right_corner fa fa-times" data-toggle="tooltip" data-placement="auto" title="' . xla('Delete this recall') . '" onclick="delete_Recall(\'' . attr($recall['pid']) . '\',\'' . attr($recall_id) . '\')"></i> ';
+            if ($is_open) {
+                echo '<button type="button" class="btn btn-sm btn-success mb-1" data-toggle="tooltip" data-placement="auto" title="' . xla('The patient came back or the recall is no longer needed') . '" onclick="complete_Recall(\'' . attr($recall_id) . '\')">' . xlt('Done') . '</button> ';
+                echo '<i class="fa fa-edit" role="button" data-toggle="tooltip" data-placement="auto" title="' . xla('Edit this recall') . '" onclick="edit_Recall(\'' . attr($recall_id) . '\')"></i><br />';
+            } else {
+                echo '<span class="left"><b>' . xlt('Done') . ':</b> ' . text(is_string($completed_label) ? $completed_label : $completed_on);
+                echo ' ' . ($completed_by !== '' ? text($completed_by) : xlt('automatically')) . '</span><br />';
+                echo '<button type="button" class="btn btn-sm btn-secondary mb-1" onclick="reopen_Recall(\'' . attr($recall_id) . '\')">' . xlt('Reopen') . '</button><br />';
+            }
             echo $show['progression'];
 
             if ($show['appt']) {
@@ -2411,25 +2462,28 @@ class Display extends Base
         $show['AVM']['text'] = '';
         $show['progression'] = '';
         $show['DONE'] = '';
-        $query = "SELECT * FROM openemr_postcalendar_events WHERE
-                  pc_eventDate >= CURDATE() AND pc_pid =? AND pc_eventDate > (? - INTERVAL 90 DAY)  AND pc_time >  (CURDATE()- INTERVAL 16 HOUR)";
-        $count = sqlFetchArray(sqlStatement($query, [\OpenEMR\Services\AppointmentService::calendarPidOrNull($recall['r_pid']), $recall['r_eventDate']]));
+        // The automation below is opt-in (Globals > Appointments). When it is off, or the recall is
+        // already done, a recall only changes when a user marks it done, reopens or deletes it.
+        $recall_id = is_numeric($recall['r_ID'] ?? null) ? (int) $recall['r_ID'] : 0;
+        $is_open = ($recall['r_status'] ?? RecallStatus::Open->value) === RecallStatus::Open->value;
+        $automatic = $is_open && OEGlobalsBag::getInstance()->getBoolean('rcb_auto_complete');
+        if ($automatic) {
+            $query = "SELECT * FROM openemr_postcalendar_events WHERE
+                      pc_eventDate >= CURDATE() AND pc_pid =? AND pc_eventDate > (? - INTERVAL 90 DAY)  AND pc_time >  (CURDATE()- INTERVAL 16 HOUR)";
+            $count = sqlFetchArray(sqlStatement($query, [\OpenEMR\Services\AppointmentService::calendarPidOrNull($recall['r_pid']), $recall['r_eventDate']]));
 
-        if ($count) {
-            $sqlDELETE = "DELETE FROM medex_outgoing WHERE msg_pc_eid = ?";
-            sqlStatement($sqlDELETE, ['recall_' . $recall['r_pid']]);
-            $sqlDELETE = "DELETE FROM medex_recalls WHERE r_pid = ?";
-            sqlStatement($sqlDELETE, [$recall['r_pid']]);
-            //log this action "Recall for $pid deleted now()"?
-            $show['DONE'] = '1';//tells recall board to move on.
-            $show['status'] = 'greenish'; //tells MedEx to move on, don't process this recall - delete it from their servers.
-            return $show;
-            // Just cleaning up the Recall Board for you. Move along, nothing to see.
-            // If you need to look at the track of action, look in the log?
+            if ($count) {
+                // The recall is kept as done, with its progress log, instead of being deleted.
+                (new RecallService())->complete($recall_id, 0);
+                $show['DONE'] = '1';//tells recall board to move on.
+                $show['status'] = 'greenish'; //tells MedEx to move on, don't process this recall - delete it from their servers.
+                return $show;
+            }
         }
 
-        $sql = "SELECT * FROM medex_outgoing WHERE msg_pc_eid = ?  ORDER BY msg_date ASC";
-        $result = sqlStatement($sql, ['recall_' . $recall['r_pid']]);
+        // Rows written by the MedEx service carry only the patient key, not a recall id.
+        $sql = "SELECT * FROM medex_outgoing WHERE msg_recall_id = ? OR (msg_recall_id IS NULL AND msg_pc_eid = ?) ORDER BY msg_date ASC";
+        $result = sqlStatement($sql, [$recall_id, 'recall_' . $recall['r_pid']]);
         $something_happened = '';
 
         while ($progress = sqlFetchArray($result)) {
@@ -2540,8 +2594,11 @@ class Display extends Base
             }
         }
 
-        $query  = "SELECT * FROM openemr_postcalendar_events WHERE pc_eventDate > CURDATE() AND pc_pid =? AND pc_time >  CURDATE()- INTERVAL 16 HOUR";
-        $result = sqlFetchArray(sqlStatement($query, [\OpenEMR\Services\AppointmentService::calendarPidOrNull($recall['r_pid'])]));
+        $result = false;
+        if ($automatic) {
+            $query  = "SELECT * FROM openemr_postcalendar_events WHERE pc_eventDate > CURDATE() AND pc_pid =? AND pc_time >  CURDATE()- INTERVAL 16 HOUR";
+            $result = sqlFetchArray(sqlStatement($query, [\OpenEMR\Services\AppointmentService::calendarPidOrNull($recall['r_pid'])]));
+        }
 
         if ($something_happened || $result) {
             if ($result) {
@@ -2565,6 +2622,9 @@ class Display extends Base
                 $show['status'] = "reddish"; //hey, nothing automatic left to do - manual processing required.
         } else {
             $show['status'] = "whitish";
+        }
+        if (!$is_open) {
+            $show['status'] = 'greenish';
         }
         if ($logged_in) {
             $show['progression'] =   '<div onclick="SMS_bot(\'recall_' . $recall['r_pid'] . '\');">' . $show['progression'] . '</div>';
@@ -2686,17 +2746,19 @@ class Display extends Base
     </div>
         <?php
     }
-    public function display_add_recall($pid = 'new')
+    public function display_add_recall($pid = 'new', ?int $edit_recall_id = null)
     {
         global $result_pat;
 
         $session = SessionWrapperFactory::getInstance()->getActiveSession();
+        // With the id of an existing recall the form edits that recall instead of adding one.
+        $edit_pid = $edit_recall_id !== null ? (new RecallService())->patientIdOf($edit_recall_id) : null;
         ?>
 
     <div class="container-fluid">
         <div class="row">
             <div class="col-12 text-center" id="add_recall">
-                <h2><?php echo xlt('New Recall'); ?></h2>
+                <h2><?php echo $edit_pid !== null ? xlt('Edit Recall') : xlt('New Recall'); ?></h2>
                 <p class="text-danger" name="div_response" id="div_response"><?php echo xlt('Create a reminder to schedule a future visit.'); ?></p>
             </div>
 
@@ -2704,6 +2766,7 @@ class Display extends Base
                 <input type="hidden" name="csrf_token_form" value="<?php echo attr(CsrfUtils::collectCsrfToken(session: $session)); ?>" />
                 <input type="hidden" name="go" id="go" value="addRecall" />
                 <input type="hidden" name="action" id="go" value="addRecall" />
+                <input type="hidden" name="r_ID" id="r_ID" value="<?php echo $edit_pid !== null ? attr((string) $edit_recall_id) : ''; ?>" />
                 <div class="col-4 divTable m-2 ml-auto">
                     <div class="row divTableBody prefs">
                             <div class="divTableCell divTableHeading text-right form-group col-4 col-md-4"><label><?php echo xlt('Name'); ?><span class="text-danger">*</span></label></div>
@@ -2907,7 +2970,7 @@ class Display extends Base
             </form>
 
             <div class="col-12 text-center">
-                <button class="btn btn-primary btn-add" style="float: none;" onclick="add_this_recall();" value="<?php echo xla('Add Recall'); ?>" id="add_new" name="add_new"><?php echo xlt('Add Recall'); ?></button>
+                <button class="btn btn-primary btn-add" style="float: none;" onclick="add_this_recall();" value="<?php echo xla('Add Recall'); ?>" id="add_new" name="add_new"><?php echo $edit_pid !== null ? xlt('Save Recall') : xlt('Add Recall'); ?></button>
                 <p>
                     <em class="small text-muted">* <?php echo xlt('N.B.{{Nota bene}}') . " " . xlt('Demographic changes made here are recorded system-wide'); ?>.</em>
                 </p>
@@ -2929,7 +2992,11 @@ class Display extends Base
                 });
             });
                 <?php
-                if ($session->get('pid') > '') {
+                if ($edit_pid !== null) {
+                    ?>
+                setpatient(<?php echo js_escape((string) $edit_pid); ?>, '', '', '', <?php echo js_escape((string) $edit_recall_id); ?>);
+                    <?php
+                } elseif ($session->get('pid') > '') {
                     ?>
                 setpatient('<?php echo text($session->get('pid')); ?>');
                     <?php

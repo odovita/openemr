@@ -3,8 +3,8 @@
 /**
  * Stores recalls (reminders to bring a patient back) and the steps staff log against them.
  *
- * Recalls live in medex_recalls and their progress log in medex_outgoing, where a recall's rows
- * are addressed as "recall_<pid>". The Recall Board in library/MedEx/API.php delegates here.
+ * A patient can have several recalls, each open or done. Recalls live in medex_recalls and their
+ * progress log in medex_outgoing. The Recall Board in library/MedEx/API.php delegates here.
  *
  * Deliberately does not extend {@see \OpenEMR\Services\BaseService}: the tables have no UUID and
  * none of BaseService's search, insert and update machinery applies to them.
@@ -25,56 +25,104 @@ use OpenEMR\Common\Database\QueryUtils;
 class RecallService
 {
     /**
-     * Stores the recall for a patient. A patient has at most one recall, so an existing one is
-     * replaced together with its progress log.
+     * Adds a recall for a patient. Other recalls of the patient are left alone.
      *
      * @return int the id of the new recall
      */
-    public function replaceForPatient(int $pid, RecallDetails $details): int
+    public function create(int $pid, RecallDetails $details): int
     {
-        $this->delete($pid);
-
         return QueryUtils::sqlInsert(
             "INSERT INTO medex_recalls (r_pid, r_reason, r_eventDate, r_provider, r_facility) VALUES (?, ?, ?, ?, ?)",
             [$pid, $details->reason, $details->dueDate->format('Y-m-d'), $details->providerId, $details->facilityId],
         );
     }
 
-    /**
-     * Deletes a patient's recall and its progress log. With a recall id only that recall is
-     * deleted, and only if it belongs to the patient.
-     */
-    public function delete(int $pid, ?int $recallId = null): void
+    public function update(int $recallId, RecallDetails $details): void
     {
-        if ($recallId !== null) {
+        // r_created = r_created keeps the creation time; the column otherwise updates itself.
+        QueryUtils::sqlStatementThrowException(
+            "UPDATE medex_recalls SET r_reason = ?, r_eventDate = ?, r_provider = ?, r_facility = ?, r_created = r_created WHERE r_ID = ?",
+            [$details->reason, $details->dueDate->format('Y-m-d'), $details->providerId, $details->facilityId, $recallId],
+        );
+    }
+
+    /**
+     * Marks a recall as done. It leaves the board's open list but is kept with its progress log.
+     */
+    public function complete(int $recallId, int $userId): void
+    {
+        QueryUtils::sqlStatementThrowException(
+            "UPDATE medex_recalls SET r_status = ?, r_completed_at = NOW(), r_completed_by = ?, r_created = r_created WHERE r_ID = ? AND r_status = ?",
+            [RecallStatus::Done->value, $userId, $recallId, RecallStatus::Open->value],
+        );
+    }
+
+    public function reopen(int $recallId): void
+    {
+        QueryUtils::sqlStatementThrowException(
+            "UPDATE medex_recalls SET r_status = ?, r_completed_at = NULL, r_completed_by = NULL, r_created = r_created WHERE r_ID = ?",
+            [RecallStatus::Open->value, $recallId],
+        );
+    }
+
+    /**
+     * Deletes a recall and its progress log, for a recall entered by mistake.
+     */
+    public function delete(int $recallId): void
+    {
+        $pid = $this->patientIdOf($recallId);
+        QueryUtils::sqlStatementThrowException("DELETE FROM medex_recalls WHERE r_ID = ?", [$recallId]);
+        QueryUtils::sqlStatementThrowException("DELETE FROM medex_outgoing WHERE msg_recall_id = ?", [$recallId]);
+
+        // Rows written by the MedEx service carry only the patient key. They go with the patient's last recall.
+        if ($pid !== null && $this->recallIdsOfPatient($pid) === []) {
             QueryUtils::sqlStatementThrowException(
-                "DELETE FROM medex_recalls WHERE r_pid = ? AND r_ID = ?",
-                [$pid, $recallId],
+                "DELETE FROM medex_outgoing WHERE msg_pc_eid = ? AND msg_recall_id IS NULL",
+                [self::progressKey($pid)],
             );
-        } else {
-            QueryUtils::sqlStatementThrowException("DELETE FROM medex_recalls WHERE r_pid = ?", [$pid]);
+        }
+    }
+
+    /**
+     * @return ?int the patient the recall belongs to, or null when there is no such recall
+     */
+    public function patientIdOf(int $recallId): ?int
+    {
+        $pid = QueryUtils::fetchSingleValue("SELECT r_pid FROM medex_recalls WHERE r_ID = ?", 'r_pid', [$recallId]);
+
+        return is_numeric($pid) ? (int) $pid : null;
+    }
+
+    /**
+     * @return list<int> ids of all recalls of the patient, open and done
+     */
+    public function recallIdsOfPatient(int $pid): array
+    {
+        $ids = QueryUtils::fetchTableColumn("SELECT r_ID FROM medex_recalls WHERE r_pid = ? ORDER BY r_ID", 'r_ID', [$pid]);
+
+        return array_map(intval(...), array_values(array_filter($ids, is_numeric(...))));
+    }
+
+    /**
+     * Logs a manual step (phone call, note, printed postcard or label) against a recall.
+     * Does nothing when the recall no longer exists.
+     */
+    public function recordProgress(int $recallId, RecallProgressType $type, int $userId, string $text): void
+    {
+        $pid = $this->patientIdOf($recallId);
+        if ($pid === null) {
+            return;
         }
 
         QueryUtils::sqlStatementThrowException(
-            "DELETE FROM medex_outgoing WHERE msg_pc_eid = ?",
-            [self::progressKey($pid)],
+            "INSERT INTO medex_outgoing (msg_pid, msg_pc_eid, msg_recall_id, msg_type, msg_reply, msg_extra_text) VALUES (?, ?, ?, ?, ?, ?)",
+            [$pid, self::progressKey($pid), $recallId, $type->value, (string) $userId, $text],
         );
     }
 
     /**
-     * Logs a manual step (phone call, note, printed postcard or label) against a patient's recall.
-     */
-    public function recordProgress(int $pid, RecallProgressType $type, int $userId, string $text): void
-    {
-        QueryUtils::sqlStatementThrowException(
-            "INSERT INTO medex_outgoing (msg_pc_eid, msg_type, msg_reply, msg_extra_text) VALUES (?, ?, ?, ?)",
-            [self::progressKey($pid), $type->value, (string) $userId, $text],
-        );
-    }
-
-    /**
-     * The value of medex_outgoing.msg_pc_eid for a patient's recall. The MedEx service uses the
-     * same key, so it must not change.
+     * The value of medex_outgoing.msg_pc_eid for a patient's recalls. The MedEx service knows a
+     * recall only by this key, so it must not change.
      */
     public static function progressKey(int $pid): string
     {

@@ -208,13 +208,16 @@ if ($_REQUEST['action'] == "new_recall") {
         $result['facility'] = $result2['pc_facility'];
     }
     /**
-     * Is there an existing Recall in place already????
+     * Is an existing Recall being edited?
      * If so we need to use that info...
      */
-    $query = "SELECT * from medex_recalls where r_pid=?";
-    $result3 = sqlQuery($query, [$targetPidInput]);
-    if ($result3) {
-        $result['recall_date']  = $result3['r_eventDate'];
+    $editRecallId = CurrentRequest::get()->request->getString('r_ID');
+    $result3 = QueryUtils::querySingleRow(
+        "SELECT * FROM medex_recalls WHERE r_ID = ? AND r_pid = ?",
+        [ctype_digit($editRecallId) ? (int) $editRecallId : 0, $targetPidInput],
+    );
+    if (is_array($result3)) {
+        $result['recall_date']  = oeFormatShortDate($result3['r_eventDate']);
         $result['PLAN']         = $result3['r_reason'];
         $result['facility']     = $result3['r_facility'];
         $result['provider']     = $result3['r_provider'];
@@ -250,16 +253,36 @@ if ($_REQUEST['action'] == 'delete_Recall') {
         http_response_code(400);
         exit;
     }
-    $recallRow = QueryUtils::querySingleRow(
-        'SELECT r_pid FROM medex_recalls WHERE r_ID = ?',
-        [$recallIdInput],
-    );
-    if (!is_array($recallRow) || !is_numeric($recallRow['r_pid'] ?? null)) {
+    $recallService = new RecallService();
+    if ($recallService->patientIdOf($recallIdInput) === null) {
         http_response_code(404);
         exit;
     }
-    $MedEx->events->delete_Recall((int) $recallRow['r_pid'], $recallIdInput);
+    $recallService->delete($recallIdInput);
     echo json_encode('deleted');
+    exit;
+}
+
+$recallAction = CurrentRequest::get()->request->getString('action');
+if (($recallAction === 'complete_Recall') || ($recallAction === 'reopen_Recall')) {
+    CsrfUtils::checkCsrfInput(INPUT_POST, dieOnFail: true);
+    if (!AclMain::aclCheckCore('patients', 'appt', '', ['write', 'wsome'])) {
+        http_response_code(403);
+        exit;
+    }
+    $recallId = CurrentRequest::get()->request->getInt('r_ID');
+    $recallService = new RecallService();
+    if ($recallService->patientIdOf($recallId) === null) {
+        http_response_code(404);
+        exit;
+    }
+    if ($recallAction === 'complete_Recall') {
+        $authUserID = $session->get('authUserID');
+        $recallService->complete($recallId, is_numeric($authUserID) ? (int) $authUserID : 0);
+    } else {
+        $recallService->reopen($recallId);
+    }
+    echo json_encode('saved');
     exit;
 }
 
@@ -277,8 +300,8 @@ if ($_REQUEST['action'] == "process") {
         exit;
     }
     $post = CurrentRequest::get()->request;
-    $decodedPids = json_decode($post->getString('parameter'), true);
-    $pidList = array_values(array_filter(is_array($decodedPids) ? $decodedPids : [], is_numeric(...)));
+    $decodedIds = json_decode($post->getString('parameter'), true);
+    $recallIds = array_map(intval(...), array_values(array_filter(is_array($decodedIds) ? $decodedIds : [], is_numeric(...))));
 
     $authUserID = $session->get('authUserID');
     $authUserID = is_numeric($authUserID) ? (int) $authUserID : 0;
@@ -286,10 +309,17 @@ if ($_REQUEST['action'] == "process") {
     $progressType = RecallProgressType::tryFrom($post->getString('item'));
     $notes = $post->getString('msg_notes');
     if (($progressType === RecallProgressType::Phone) || (($progressType === RecallProgressType::Notes) && ($notes !== ''))) {
-        if ($pidList !== []) {
-            $recallService->recordProgress((int) $pidList[0], $progressType, $authUserID, $notes);
+        if ($recallIds !== []) {
+            $recallService->recordProgress($recallIds[0], $progressType, $authUserID, $notes);
         }
         return "done";
+    }
+    $pidList = [];
+    foreach ($recallIds as $recallId) {
+        $recallPid = $recallService->patientIdOf($recallId);
+        if ($recallPid !== null && !in_array($recallPid, $pidList, true)) {
+            $pidList[] = $recallPid;
+        }
     }
     $pc_eidList = json_decode($post->getString('pc_eid'), true);
     $sessionSetArray = [];
@@ -299,8 +329,8 @@ if ($_REQUEST['action'] == "process") {
 
     if ($progressType === RecallProgressType::Postcards || $progressType === RecallProgressType::Labels) {
         $text = $progressType === RecallProgressType::Postcards ? 'Postcard printed locally' : 'Label printed locally';
-        foreach ($pidList as $pid) {
-            $recallService->recordProgress((int) $pid, $progressType, $authUserID, $text);
+        foreach ($recallIds as $recallId) {
+            $recallService->recordProgress($recallId, $progressType, $authUserID, $text);
         }
     }
     echo text(json_encode($pidList));
