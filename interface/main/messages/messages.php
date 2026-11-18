@@ -24,12 +24,14 @@ require_once("../../globals.php");
 
 use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\Common\Http\CurrentRequest;
 use OpenEMR\Common\Logging\EventAuditLogger;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Core\Header;
 use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\OeUI\OemrUI;
 use OpenEMR\Services\Globals\UserSettingsService;
+use OpenEMR\Services\Recall\RecallStatus;
 use OpenEMR\Services\Utils\DateFormatterUtils;
 
 $srcDir = OEGlobalsBag::getInstance()->getSrcDir();
@@ -133,10 +135,13 @@ if (!empty($_REQUEST['go'])) { ?>
         }
     } elseif ($_REQUEST['go'] == "addRecall") {
         echo "<title>" . xlt('New Recall') . "</title>";
-        $MedEx->display->display_add_recall();
+        // go=addRecall&r_ID=<id> edits that recall; without an id the form adds a new one.
+        $editRecallId = CurrentRequest::get()->query->getInt('r_ID');
+        $MedEx->display->display_add_recall('new', $editRecallId > 0 ? $editRecallId : null);
     } elseif ($_REQUEST['go'] == 'Recalls') {
         echo "<title>" . xlt('Recall Board') . "</title>";
-        $MedEx->display->display_recalls($logged_in);
+        $recallStatus = RecallStatus::tryFrom(CurrentRequest::get()->request->getString('form_status')) ?? RecallStatus::Open;
+        $MedEx->display->display_recalls($logged_in, $recallStatus);
     } elseif ((($_REQUEST['go'] == "setup") || ($_REQUEST['go'] == 'Preferences')) && ($logged_in)) {
         echo "<title>MedEx: " . xlt('Preferences') . "</title>";
         $MedEx->display->preferences();

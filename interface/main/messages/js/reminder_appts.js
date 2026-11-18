@@ -37,13 +37,14 @@ function recall_name_click(field) {
  * Function to insert patient data into addRecall fields
  * pid is sent to server for the data to display
  */
-function setpatient(pid, lname = '', fname = '', dob = '') {
+function setpatient(pid, lname = '', fname = '', dob = '', recallId = '') {
     top.restoreSession();
     $.ajax({
         type: "POST",
         url: "save.php",
         data: {
             'pid': pid,
+            'r_ID': recallId,
             'action': 'new_recall'
         }
     }).done(function (result) {
@@ -96,8 +97,13 @@ function setpatient(pid, lname = '', fname = '', dob = '') {
         $("#new_reason").val(obj.PLAN);
         $("#new_recall_name").val(obj.lname + ', ' + obj.fname);
         $("#form_recall_date").val(obj.recall_date);
-        $("#new_provider").val(obj.provider).change();
-        $("#new_facility").val(obj.facility).change();
+        // Keep the preselected provider and facility when the patient has no appointment or recall to take them from.
+        if (obj.provider) {
+            $("#new_provider").val(obj.provider).change();
+        }
+        if (obj.facility) {
+            $("#new_facility").val(obj.facility).change();
+        }
     });
 }
 
@@ -320,6 +326,36 @@ function delete_Recall(pid, r_ID) {
         });
     }
 
+}
+
+/**
+ * Mark a recall as done, or put a completed recall back on the open list.
+ */
+function set_Recall_status(action, r_ID) {
+    top.restoreSession();
+    $.ajax({
+        type: 'POST',
+        url: 'save.php',
+        data: {
+            'action': action,
+            'r_ID': r_ID,
+            'csrf_token_form': $("input[name='csrf_token_form']").first().val()
+        }
+    }).done(function (result) {
+        refresh_me();
+    });
+}
+
+function complete_Recall(r_ID) {
+    set_Recall_status('complete_Recall', r_ID);
+}
+
+function reopen_Recall(r_ID) {
+    set_Recall_status('reopen_Recall', r_ID);
+}
+
+function edit_Recall(r_ID) {
+    goReminderRecall('addRecall&r_ID=' + encodeURIComponent(r_ID));
 }
 
 function refresh_me() {

@@ -2057,6 +2057,13 @@ $GLOBALS_METADATA = [
             xl('Do not display the Recall Board.')
         ],
 
+        'rcb_auto_complete' => [
+            xl('Recall Board: Complete Recalls Automatically'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('Mark a recall as done when an appointment close to the recall date is scheduled. When off, recalls stay open until someone marks them done.')
+        ],
+
 
     ],
     // Insurance Tab

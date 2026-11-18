@@ -3,7 +3,7 @@
 --
 -- Keep v_database in sync with $v_database in version.php.
 -- CI will fail if they don't match.
--- v_database: 555
+-- v_database: 556
 --
 
 --
@@ -13495,15 +13495,17 @@ DROP TABLE IF EXISTS `medex_outgoing`;
 CREATE TABLE `medex_outgoing` (
   `msg_uid` int(11) NOT NULL AUTO_INCREMENT,
   `msg_pid` int(11) NOT NULL,
-  `msg_pc_eid` varchar(11) NOT NULL,
+  `msg_pc_eid` varchar(20) NOT NULL,
   `campaign_uid` int(11) NOT NULL DEFAULT '0',
   `msg_date` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `msg_type` varchar(50) NOT NULL,
   `msg_reply` varchar(50) DEFAULT NULL,
   `msg_extra_text` text,
   `medex_uid` int(11),
+  `msg_recall_id` int(11) DEFAULT NULL COMMENT 'medex_recalls.r_ID when the row is progress on a recall',
   PRIMARY KEY (`msg_uid`),
-  UNIQUE KEY `msg_eid` (`msg_uid`,`msg_pc_eid`,`medex_uid`)
+  UNIQUE KEY `msg_eid` (`msg_uid`,`msg_pc_eid`,`medex_uid`),
+  KEY `msg_recall_id` (`msg_recall_id`)
 ) ENGINE=InnoDB;
 
 --
@@ -13545,15 +13547,18 @@ CREATE TABLE `medex_prefs` (
 DROP TABLE IF EXISTS `medex_recalls`;
 CREATE TABLE `medex_recalls` (
   `r_ID` int(11) NOT NULL AUTO_INCREMENT,
-  `r_PRACTID` int(11) NOT NULL,
+  `r_PRACTID` int(11) NOT NULL DEFAULT 0,
   `r_pid` int(11) NOT NULL COMMENT 'PatientID from pat_data',
   `r_eventDate` date NOT NULL COMMENT 'Date of Appt or Recall',
   `r_facility` int(11) NOT NULL,
   `r_provider` int(11) NOT NULL,
   `r_reason` varchar(255) DEFAULT NULL,
   `r_created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `r_status` varchar(20) NOT NULL DEFAULT 'open' COMMENT 'open or done',
+  `r_completed_at` datetime DEFAULT NULL COMMENT 'When the recall was marked done',
+  `r_completed_by` bigint(20) DEFAULT NULL COMMENT 'users.id of who marked the recall done',
   PRIMARY KEY (`r_ID`),
-  UNIQUE KEY `r_PRACTID` (`r_PRACTID`,`r_pid`)
+  KEY `r_pid` (`r_pid`)
 ) ENGINE=InnoDB;
 
 
