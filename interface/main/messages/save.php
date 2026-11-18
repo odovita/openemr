@@ -15,9 +15,12 @@ require_once "../../globals.php";
 use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Database\QueryUtils;
+use OpenEMR\Common\Http\CurrentRequest;
 use OpenEMR\Common\Session\SessionUtil;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Core\OEGlobalsBag;
+use OpenEMR\Services\Recall\RecallProgressType;
+use OpenEMR\Services\Recall\RecallService;
 
 require_once OEGlobalsBag::getInstance()->getSrcDir() . "/MedEx/API.php";
 
@@ -273,32 +276,31 @@ if ($_REQUEST['action'] == "process") {
         http_response_code(403);
         exit;
     }
-    $new_pid = json_decode((string) $_POST['parameter'], true);
-    $new_pc_eid = json_decode((string) $_POST['pc_eid'], true);
+    $post = CurrentRequest::get()->request;
+    $decodedPids = json_decode($post->getString('parameter'), true);
+    $pidList = array_values(array_filter(is_array($decodedPids) ? $decodedPids : [], is_numeric(...)));
 
     $authUserID = $session->get('authUserID');
-    if (($_POST['item'] == "phone") || (($_POST['item'] == "notes") && ($_POST['msg_notes'] > ''))) {
-        $sql = "INSERT INTO medex_outgoing (msg_pc_eid, msg_type, msg_reply, msg_extra_text) VALUES (?,?,?,?)";
-        sqlQuery($sql, ['recall_' . $new_pid[0], $_POST['item'], $authUserID, $_POST['msg_notes']]);
+    $authUserID = is_numeric($authUserID) ? (int) $authUserID : 0;
+    $recallService = new RecallService();
+    $progressType = RecallProgressType::tryFrom($post->getString('item'));
+    $notes = $post->getString('msg_notes');
+    if (($progressType === RecallProgressType::Phone) || (($progressType === RecallProgressType::Notes) && ($notes !== ''))) {
+        if ($pidList !== []) {
+            $recallService->recordProgress((int) $pidList[0], $progressType, $authUserID, $notes);
+        }
         return "done";
     }
-    $pc_eidList = json_decode((string) $_POST['pc_eid'], true);
-    $pidList = json_decode((string) $_POST['parameter'], true);
+    $pc_eidList = json_decode($post->getString('pc_eid'), true);
     $sessionSetArray = [];
-    $sessionSetArray['pc_eidList'] = $pc_eidList[0];
+    $sessionSetArray['pc_eidList'] = is_array($pc_eidList) ? ($pc_eidList[0] ?? null) : null;
     $sessionSetArray['pidList'] = $pidList;
     SessionUtil::setSession($sessionSetArray);
 
-    if ($_POST['item'] == "postcards") {
+    if ($progressType === RecallProgressType::Postcards || $progressType === RecallProgressType::Labels) {
+        $text = $progressType === RecallProgressType::Postcards ? 'Postcard printed locally' : 'Label printed locally';
         foreach ($pidList as $pid) {
-            $sql = "INSERT INTO medex_outgoing (msg_pc_eid, msg_type, msg_reply, msg_extra_text) VALUES (?,?,?,?)";
-            sqlQuery($sql, ['recall_' . $pid, $_POST['item'], $authUserID, 'Postcard printed locally']);
-        }
-    }
-    if ($_POST['item'] == "labels") {
-        foreach ($pidList as $pid) {
-            $sql = "INSERT INTO medex_outgoing (msg_pc_eid, msg_type, msg_reply, msg_extra_text) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE msg_extra_text='Label repeat'";
-            sqlQuery($sql, ['recall_' . $pid, $_POST['item'], $authUserID, 'Label printed locally']);
+            $recallService->recordProgress((int) $pid, $progressType, $authUserID, $text);
         }
     }
     echo text(json_encode($pidList));
