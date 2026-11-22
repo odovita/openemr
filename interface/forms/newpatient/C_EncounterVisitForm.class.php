@@ -40,6 +40,7 @@ use OpenEMR\Events\Core\TemplatePageEvent;
 use OpenEMR\OeUI\RenderFormFieldHelper;
 use OpenEMR\Services\FacilityService;
 use OpenEMR\Services\ListService;
+use OpenEMR\Services\Recall\RecallService;
 use OpenEMR\Services\UserService;
 use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use Twig\Environment;
@@ -731,6 +732,11 @@ class C_EncounterVisitForm
             'textTemplatesEnabled' => OEGlobalsBag::getInstance()->getBoolean('text_templates_enabled'),
             'duplicate' => $this->getDuplicateEncounterRecords($viewmode, $pid),
         ];
+        // Open recalls the user can mark done with this visit; needs the same right as the Recall Board.
+        $recallService = new RecallService();
+        $canCompleteRecalls = AclMain::aclCheckCore('patients', 'appt', '', ['write', 'wsome']);
+        $viewArgs['openRecalls'] = $canCompleteRecalls ? $recallService->openRecallsOfPatient(is_numeric($pid) ? (int) $pid : 0) : [];
+        $viewArgs['recallTypes'] = $viewArgs['openRecalls'] !== [] ? $recallService->types() : [];
         // END AI GENERATED CODE
 
         $layout = "newpatient/common.html.twig";

@@ -71,6 +71,7 @@ use OpenEMR\Services\Forms\CarePlanFormService;
 use OpenEMR\Services\FormService;
 use OpenEMR\Services\PatientIssuesService;
 use OpenEMR\Services\PatientService;
+use OpenEMR\Services\Recall\RecallService;
 
 $session = SessionWrapperFactory::getInstance()->getActiveSession();
 // Pass the request to the cards that need it rather than having each card reach
@@ -1940,15 +1941,15 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
 
                         if ($resNotNull) {
                             // Show Recall if one exists
-                            $query = sqlStatement("SELECT * FROM `medex_recalls` WHERE `r_pid` = ? AND `r_status` = 'open' ORDER BY `r_eventDate`", [(int)$pid]);
+                            $recallService = new RecallService();
+                            $recallTypes = $recallService->types();
                             $recallArr = [];
                             $count2 = 0;
-                            while ($result2 = sqlFetchArray($query)) {
-                                //tabYourIt('recall', 'main/messages/messages.php?go=' + choice);
-                                //parent.left_nav.loadFrame('1', tabNAME, url);
+                            foreach ($recallService->openRecallsOfPatient((int) $pid) as $openRecall) {
                                 $recallArr[] = [
-                                    'date' => $result2['r_eventDate'],
-                                    'reason' => $result2['r_reason'],
+                                    'date' => $openRecall->dueDate,
+                                    'type' => $recallTypes[$openRecall->type] ?? $openRecall->type,
+                                    'reason' => $openRecall->reason,
                                 ];
                                 $count2++;
                             }

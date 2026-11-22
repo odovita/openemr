@@ -18,6 +18,7 @@ use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Core\OEGlobalsBag;
+use OpenEMR\Services\Recall\RecallContactUpdate;
 use OpenEMR\Services\Recall\RecallDetails;
 use OpenEMR\Services\Recall\RecallService;
 use OpenEMR\Services\Recall\RecallStatus;
@@ -1451,17 +1452,20 @@ class Events extends Base
         } else {
             $service->create($pid, $details);
         }
-        $query = "UPDATE patient_data
-                    SET phone_home=?,phone_cell=?,email=?,
-                        hipaa_allowemail=?,hipaa_voice=?,hipaa_allowsms=?,
-                        street=?,postal_code=?,city=?,state=?
-                    WHERE pid=?";
-        QueryUtils::sqlStatementThrowException($query, [
-            $saved['new_phone_home'] ?? '', $saved['new_phone_cell'] ?? '', $saved['new_email'] ?? '',
-            $saved['new_email_allow'] ?? '', $saved['new_voice'] ?? '', $saved['new_allowsms'] ?? '',
-            $saved['new_address'] ?? '', $saved['new_postal_code'] ?? '', $saved['new_city'] ?? '', $saved['new_state'] ?? '',
-            $pid,
-        ]);
+        // Contact details typed into the recall form go to the patient's chart. Only filled-in
+        // fields that differ are written, so an empty or unanswered field never clears the chart.
+        $current = QueryUtils::querySingleRow(
+            "SELECT " . implode(', ', RecallContactUpdate::COLUMNS) . " FROM patient_data WHERE pid = ?",
+            [$pid],
+        );
+        $changes = RecallContactUpdate::changes(is_array($current) ? $current : [], $saved);
+        if ($changes !== []) {
+            $assignments = implode(', ', array_map(static fn(string $column): string => "`$column` = ?", array_keys($changes)));
+            QueryUtils::sqlStatementThrowException(
+                "UPDATE patient_data SET $assignments WHERE pid = ?",
+                [...array_values($changes), $pid],
+            );
+        }
     }
 
     /**
@@ -1991,7 +1995,9 @@ class Display extends Base
 
         $session = SessionWrapperFactory::getInstance()->getActiveSession();
         //let's get all the recalls the user requests, or if no dates set use defaults
-        $from_date = (!empty($_REQUEST['form_from_date'])) ? DateToYYYYMMDD(strip_tags((string) $_REQUEST['form_from_date'])) : date('Y-m-d', strtotime('-6 months'));
+        // Without a From date the open list starts at the oldest recall, so an overdue recall never drops off the board.
+        $from_date = (!empty($_REQUEST['form_from_date'])) ? DateToYYYYMMDD(strip_tags((string) $_REQUEST['form_from_date'])) : ($rcb_status === RecallStatus::Open ? '' : date('Y-m-d', strtotime('-6 months')));
+        $recall_types = (new RecallService())->types();
         //limit date range for initial Board to keep us sane and not tax the server too much
 
         if (str_starts_with((string) OEGlobalsBag::getInstance()->get('ptkr_end_date'), 'Y')) {
@@ -2005,6 +2011,8 @@ class Display extends Base
              $ptkr_future_time = mktime(0, 0, 0, date('m'), date('d') + $ptkr_time, date('Y'));
         }
         $to_date = date('Y-m-d', $ptkr_future_time);
+        // The Flow Board range defaults to today only; the Recall Board looks ahead at least three months.
+        $to_date = max($to_date, date('Y-m-d', strtotime('+3 months')));
         //prevSetting to_date?
 
         $to_date = (!empty($_REQUEST['form_to_date'])) ? DateToYYYYMMDD(strip_tags((string) $_REQUEST['form_to_date'])) : $to_date;
@@ -2022,7 +2030,7 @@ class Display extends Base
         <div class="row" id="rcb_selectors" style="display: <?php echo attr($rcb_selectors); ?>">
             <div class="col-12 text-center">
                 <h2><?php echo xlt('Recall Board'); ?></h2>
-                <p class="text-danger"><?php echo xlt('Persons needing a recall, no appt scheduled yet.'); ?></p>
+                <p class="text-danger"><?php echo xlt('Patients who should come back, and what they are due for.'); ?></p>
             </div>
             <div class="col-12 jumbotron p-4">
                 <div class="showRFlow text-center" id="show_recalls_params">
@@ -2118,10 +2126,10 @@ class Display extends Base
                                 <div class="form-group mb-3">
                                     <label for="form_from_date"><?php echo xlt('From'); ?>:</label>
                                     <input id="form_from_date" name="form_from_date" class="datepicker form-control text-center"
-                                        value="<?php echo attr(oeFormatShortDate($from_date)); ?>" />
+                                        value="<?php echo attr(is_string($from_date) && $from_date !== '' ? oeFormatShortDate($from_date) : ''); ?>" />
                                 </div>
                                 <div class="form-group">
-                                    <select class="form-control" id="form_status" name="form_status" onchange="top.restoreSession(); this.form.submit();">
+                                    <select class="form-control" id="form_status" name="form_status" onchange="$('#form_from_date').val(''); top.restoreSession(); this.form.submit();">
                                         <option value="<?php echo attr(RecallStatus::Open->value); ?>"><?php echo xlt('Open Recalls'); ?></option>
                                         <option value="<?php echo attr(RecallStatus::Done->value); ?>" <?php echo $rcb_status === RecallStatus::Done ? 'selected' : ''; ?>><?php echo xlt('Completed Recalls'); ?></option>
                                     </select>
@@ -2133,6 +2141,16 @@ class Display extends Base
                                     <input id="form_to_date" name="form_to_date" class="datepicker form-control text-center"
                                         value="<?php echo attr(oeFormatShortDate($to_date)); ?>" />
                                 </div>
+                                <?php if ($recall_types !== []) { ?>
+                                <div class="form-group">
+                                    <select class="form-control" id="form_type" name="form_type" onchange="show_this();">
+                                        <option value=""><?php echo xlt('All Types'); ?></option>
+                                        <?php foreach ($recall_types as $type_id => $type_title) { ?>
+                                        <option value="<?php echo attr($type_id); ?>"><?php echo text($type_title); ?></option>
+                                        <?php } ?>
+                                    </select>
+                                </div>
+                                <?php } ?>
                             </div>
                         </div>
                         <div class="text-center mt-4 mb-2">
@@ -2237,9 +2255,14 @@ class Display extends Base
         $query = "SELECT medex_recalls.*, pat.*, done_by.fname AS completed_by_fname, done_by.lname AS completed_by_lname
                   FROM medex_recalls JOIN patient_data AS pat ON pat.pid=medex_recalls.r_pid
                   LEFT JOIN users AS done_by ON done_by.id = medex_recalls.r_completed_by
-                  WHERE r_status = ? AND r_eventDate >= ? AND r_eventDate <= ? AND IFNULL(pat.deceased_date,0) = 0";
+                  WHERE r_status = ? AND r_eventDate <= ? AND IFNULL(pat.deceased_date,0) = 0";
 
-        $params = [$status->value, $from_date, $to_date];
+        $params = [$status->value, $to_date];
+
+        if ($from_date !== '') {
+            $query .= " AND r_eventDate >= ?";
+            $params[] = $from_date;
+        }
 
         if (!empty($rcb_facility)) {
             $query .= " AND r_facility = ?";
@@ -2295,6 +2318,8 @@ class Display extends Base
             }
             $count_providers++;
         }
+        $recall_service = new RecallService();
+        $recall_types = $recall_service->types();
         foreach ($recalls as $recall) {
             $show = $this->show_progress_recall($recall, $events);
             if (!empty($show['DONE'])) {
@@ -2310,6 +2335,11 @@ class Display extends Base
                 (is_string($row['completed_by_fname'] ?? null) ? $row['completed_by_fname'] : '') . ' '
                 . (is_string($row['completed_by_lname'] ?? null) ? $row['completed_by_lname'] : '')
             );
+            $recall_pid = is_numeric($row['pid'] ?? null) ? (int) $row['pid'] : 0;
+            $type_id = is_string($row['r_type'] ?? null) ? $row['r_type'] : '';
+            $created_on = is_string($row['r_created'] ?? null) ? substr($row['r_created'], 0, 10) : '';
+            $last_visit = $recall_service->lastVisit($recall_pid);
+            $next_appt = $recall_service->nextAppointmentDate($recall_pid);
             if (empty($show['status'])) {
                 $show['status'] = 'whitish';
             }
@@ -2322,27 +2352,35 @@ class Display extends Base
                  data-pname="' . attr($recall['fname'] . " " . $recall['lname']) . '"
                  data-pid="' . attr($recall['pid']) . '"
                  data-date="' . attr($recall['r_eventDate']) . '"
+                 data-type="' . attr($type_id) . '"
                  id="recall_' . attr($recall_id) . '" style="display:none;">';
 
-            $query = "SELECT cal.pc_eventDate,pat.DOB FROM openemr_postcalendar_events AS cal JOIN patient_data AS pat ON cal.pc_pid=pat.pid WHERE cal.pc_pid =? ORDER BY cal.pc_eventDate DESC LIMIT 1";
-            $result2 = sqlQuery($query, [\OpenEMR\Services\AppointmentService::calendarPidOrNull($recall['pid'])]);
-            $last_visit = $result2['pc_eventDate'];
-            if (empty($result2['DOB'] ?? '')) {
-                $result2['DOB'] = sqlQuery("Select DOB From patient_data Where `pid` = ?", [$recall['pid']])['DOB'];
-            }
-            $DOB = oeFormatShortDate($result2['DOB'] ?? '');
-            $age = $MedEx->events->getAge($result2['DOB'] ?? 0);
+            $dob_value = is_string($row['DOB'] ?? null) ? $row['DOB'] : '';
+            $DOB = oeFormatShortDate($dob_value);
+            $age = $MedEx->events->getAge($dob_value);
             echo '<td class="divTableCell"><a href="#" onclick="show_patient(\'' . attr($recall['pid']) . '\');"> ' . text($recall['fname']) . ' ' . text($recall['lname']) . '</a>';
             if (OEGlobalsBag::getInstance()->getBoolean('ptkr_show_pid')) {
                 echo '<br /><span data-toggle="tooltip" data-placement="auto" title="' . xla("Patient ID") . '" class="small">' . xlt('PID') . ': ' . text($recall['pid']) . '</span>';
             }
-            echo '<br /><span data-toggle="tooltip" data-placement="auto" title="' . xla("Most recent visit") . '" class="small">' . xlt("Last Visit") . ': ' . text(oeFormatShortDate($last_visit)) . '</span>';
+            // Last Visit is the latest encounter; Next Appt the next calendar appointment.
+            $last_visit_label = $last_visit !== null ? oeFormatShortDate($last_visit->date) : '';
+            echo '<br /><span data-toggle="tooltip" data-placement="auto" title="' . xla("Date of the most recent encounter") . '" class="small">' . xlt("Last Visit") . ': ' . text(is_string($last_visit_label) ? $last_visit_label : '') . '</span>';
+            if ($next_appt !== null) {
+                $next_appt_label = oeFormatShortDate($next_appt);
+                echo '<br /><span data-toggle="tooltip" data-placement="auto" title="' . xla("Next scheduled appointment") . '" class="small">' . xlt("Next Appt") . ': ' . text(is_string($next_appt_label) ? $next_appt_label : '') . '</span>';
+            }
             echo '<br /><span class="small" data-toggle="tooltip" data-placement="auto" title="' . xla("Date of Birth and Age") . '">' . xlt('DOB') . ': ' . text($DOB) . ' (' . $age . ')</span>';
             echo '</td>';
 
             echo '<td class="divTableCell appt_date">' . text(oeFormatShortDate($recall['r_eventDate']));
             if ($is_open && $due_date < date('Y-m-d')) {
                 echo ' <span class="badge badge-danger">' . xlt('Overdue') . '</span>';
+            }
+            if ($is_open && $last_visit !== null && $created_on !== '' && $last_visit->date > $created_on) {
+                echo ' <span class="badge badge-info" data-toggle="tooltip" data-placement="auto" title="' . xla('The patient had a visit after this recall was entered. Mark it done if that visit took care of it.') . '">' . xlt('Seen since') . '</span>';
+            }
+            if ($type_id !== '') {
+                echo '<br /><b>' . text($recall_types[$type_id] ?? $type_id) . '</b>';
             }
             if ($recall['r_reason'] > '') {
                 echo '<br />' . text($recall['r_reason']);
@@ -2795,7 +2833,7 @@ class Display extends Base
                         </div>
                         <div class="form-group col-8 col-md-8 divTableCell indent20">
                             <span class="font-weight-bold"><?php echo xlt('Last Visit'); ?>: </span>
-                            <input type="text" value="" name="DOLV" id="DOLV" class="" />
+                            <input type="text" value="" name="DOLV" id="DOLV" readonly placeholder="<?php echo xla('No visit yet'); ?>" title="<?php echo xla('Date of the most recent encounter; the dates below count from it, or from today when there was none.'); ?>" />
                             <br />
                             <!-- Feel free to add in any dates you would like to show here...
                             <input type="radio" name="new_recall_when" id="new_recall_when_6mos" value="180">
@@ -2818,6 +2856,22 @@ class Display extends Base
                         </div>
 
                     </div>
+                    <?php $form_recall_types = (new RecallService())->types(); ?>
+                    <?php if ($form_recall_types !== []) { ?>
+                    <div class="row divTableBody prefs">
+                        <div class="text-right form-group col-4 col-md-4 divTableCell divTableHeading">
+                            <label for="new_type"><?php echo xlt('Type'); ?></label>
+                        </div>
+                        <div class="form-group col-8 col-md-8 divTableCell indent20">
+                            <select class="form-control" name="new_type" id="new_type">
+                                <option value=""><?php echo xlt('Unassigned'); ?></option>
+                                <?php foreach ($form_recall_types as $type_id => $type_title) { ?>
+                                <option value="<?php echo attr($type_id); ?>"><?php echo text($type_title); ?></option>
+                                <?php } ?>
+                            </select>
+                        </div>
+                    </div>
+                    <?php } ?>
                     <div class="row divTableBody prefs">
                         <div class="text-right form-group col-4 col-md-4 divTableCell divTableHeading">
                                 <label><?php echo xlt('Recall Reason'); ?></label>

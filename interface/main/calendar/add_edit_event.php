@@ -64,6 +64,8 @@ use OpenEMR\Events\Appointments\AppointmentDialogCloseEvent;
 use OpenEMR\Events\Appointments\AppointmentRenderEvent;
 use OpenEMR\Events\Appointments\AppointmentSetEvent;
 use OpenEMR\Services\HolidayService;
+use OpenEMR\Services\Recall\RecallCompletionRequest;
+use OpenEMR\Services\Recall\RecallService;
 
  //Check access control
 if (!AclMain::aclCheckCore('patients', 'appt', '', ['write','wsome'])) {
@@ -828,6 +830,15 @@ if (!empty($_POST['form_action']) && ($_POST['form_action'] == "save")) {
         // done with EVENT insert/update statements
 
         DOBandEncounter($eid ?? null);
+
+        // Recalls the user ticked as taken care of by this appointment.
+        $recallRequest = CurrentRequest::get()->request;
+        $ticked = RecallCompletionRequest::recallIds($recallRequest->all());
+        $recallPid = $recallRequest->getString('form_pid');
+    if ($ticked !== [] && ctype_digit($recallPid)) {
+        $authUserId = $session->get('authUserID');
+        (new RecallService())->completeForPatient((int) $recallPid, $ticked, is_numeric($authUserId) ? (int) $authUserId : 0);
+    }
 } elseif (!empty($_POST['form_action']) && ($_POST['form_action'] == "delete")) { //    DELETE EVENT(s)
     $appointmentService = new \OpenEMR\Services\AppointmentService();
     $appointmentService->deleteAppointment($eid, $_POST['recurr_affect'], $_POST['selected_date']);
@@ -1297,6 +1308,17 @@ if (empty($_GET['prov']) && empty($_GET['group'])) { ?>
             <?php
                 // This invokes render below patient listener.
                 $eventDispatcher->dispatch(new AppointmentRenderEvent($row), AppointmentRenderEvent::RENDER_BELOW_PATIENT);
+
+                // Open recalls of this patient, to mark done with this appointment. They belong to the
+                // patient the form opened with, so the list is removed when another patient is picked.
+                $recallService = new RecallService();
+                $openRecalls = is_numeric($patientid) ? $recallService->openRecallsOfPatient((int) $patientid) : [];
+            if ($openRecalls !== []) {
+                echo ServiceContainer::getTwig()->render(
+                    'recall/open_recalls_checklist.html.twig',
+                    ['openRecalls' => $openRecalls, 'recallTypes' => $recallService->types()],
+                );
+            }
             ?>
         </div>
     </div> <!-- End Jumbotron !-->

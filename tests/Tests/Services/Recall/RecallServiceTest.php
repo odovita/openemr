@@ -15,6 +15,8 @@ declare(strict_types=1);
 namespace OpenEMR\Tests\Services\Recall;
 
 use OpenEMR\Common\Database\QueryUtils;
+use OpenEMR\Services\Recall\LastVisit;
+use OpenEMR\Services\Recall\OpenRecall;
 use OpenEMR\Services\Recall\RecallDetails;
 use OpenEMR\Services\Recall\RecallProgressType;
 use OpenEMR\Services\Recall\RecallService;
@@ -30,7 +32,12 @@ class RecallServiceTest extends TestCase
 
     private const USER_ID = 77;
 
+    /** Encounter numbers for the fixtures, far above anything a test database hands out. */
+    private const ENCOUNTER_BASE = 991430000;
+
     private RecallService $service;
+
+    private int $encounterCount = 0;
 
     protected function setUp(): void
     {
@@ -183,6 +190,72 @@ class RecallServiceTest extends TestCase
     }
 
     #[Test]
+    public function storesTheRecallType(): void
+    {
+        $recallId = $this->service->create(self::PID, $this->details('2027-03-01', 'Second dose', 'vaccination'));
+
+        $this->assertEquals(
+            [new OpenRecall($recallId, '2027-03-01', 'vaccination', 'Second dose')],
+            $this->service->openRecallsOfPatient(self::PID),
+        );
+
+        $this->service->update($recallId, $this->details('2027-03-01', 'Second dose', ''));
+        $this->assertSame('', $this->service->openRecallsOfPatient(self::PID)[0]->type);
+    }
+
+    #[Test]
+    public function listsOnlyThePatientsOpenRecallsEarliestFirst(): void
+    {
+        $later = $this->service->create(self::PID, $this->details('2027-05-01', 'Medication review'));
+        $earlier = $this->service->create(self::PID, $this->details('2027-03-01', 'Vaccination'));
+        $done = $this->service->create(self::PID, $this->details('2027-01-01', 'Check-up'));
+        $this->service->complete($done, self::USER_ID);
+        $this->service->create(self::OTHER_PID, $this->details('2027-02-01', 'Check-up'));
+
+        $this->assertSame([$earlier, $later], array_map(static fn(OpenRecall $r): int => $r->id, $this->service->openRecallsOfPatient(self::PID)));
+    }
+
+    #[Test]
+    public function completesTheTickedRecallsOfThePatientOnly(): void
+    {
+        $vaccination = $this->service->create(self::PID, $this->details('2027-03-01', 'Vaccination'));
+        $review = $this->service->create(self::PID, $this->details('2027-05-01', 'Medication review'));
+        $other = $this->service->create(self::OTHER_PID, $this->details('2027-04-01', 'Check-up'));
+
+        $this->service->completeForPatient(self::PID, [$vaccination, $other], self::USER_ID);
+
+        $this->assertSame(['done', 'open'], array_column($this->recalls(self::PID), 'r_status'));
+        $this->assertSame(['open'], array_column($this->recalls(self::OTHER_PID), 'r_status'));
+        $this->assertSame([$review], array_map(static fn(OpenRecall $r): int => $r->id, $this->service->openRecallsOfPatient(self::PID)));
+    }
+
+    #[Test]
+    public function theLastVisitIsTheLatestEncounterUpToToday(): void
+    {
+        $this->assertNull($this->service->lastVisit(self::PID));
+
+        $this->addEncounter('2025-01-10 09:00:00', 4, 3);
+        $this->addEncounter('2025-06-20 11:30:00', 5, 6);
+        $this->addEncounter((new \DateTimeImmutable('+10 days'))->format('Y-m-d') . ' 10:00:00', 7, 8);
+
+        $this->assertEquals(new LastVisit('2025-06-20', 5, 6), $this->service->lastVisit(self::PID));
+    }
+
+    #[Test]
+    public function theNextAppointmentIgnoresPastAndCancelledOnes(): void
+    {
+        $this->assertNull($this->service->nextAppointmentDate(self::PID));
+
+        $in = static fn(int $days): string => (new \DateTimeImmutable("$days days"))->format('Y-m-d');
+        $this->addAppointment($in(-5), '-');
+        $this->addAppointment($in(3), 'x');
+        $this->addAppointment($in(20), '-');
+        $this->addAppointment($in(9), '-');
+
+        $this->assertSame($in(9), $this->service->nextAppointmentDate(self::PID));
+    }
+
+    #[Test]
     public function rejectsARecallWithoutAValidDate(): void
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -194,16 +267,33 @@ class RecallServiceTest extends TestCase
     public function readsTheRecallFormFields(): void
     {
         $details = RecallDetails::fromForm(
-            ['new_reason' => 'Vaccination', 'new_provider' => '5', 'new_facility' => '3'],
+            ['new_reason' => 'Vaccination', 'new_provider' => '5', 'new_facility' => '3', 'new_type' => 'vaccination'],
             '2027-03-01',
         );
 
-        $this->assertEquals($this->details('2027-03-01', 'Vaccination'), $details);
+        $this->assertEquals($this->details('2027-03-01', 'Vaccination', 'vaccination'), $details);
     }
 
-    private function details(string $date, string $reason): RecallDetails
+    private function details(string $date, string $reason, string $type = ''): RecallDetails
     {
-        return new RecallDetails(new \DateTimeImmutable($date), $reason, 5, 3);
+        return new RecallDetails(new \DateTimeImmutable($date), $reason, 5, 3, $type);
+    }
+
+    private function addEncounter(string $date, int $providerId, int $facilityId): void
+    {
+        QueryUtils::sqlInsert(
+            "INSERT INTO form_encounter (pid, encounter, date, provider_id, facility_id) VALUES (?, ?, ?, ?, ?)",
+            [self::PID, self::ENCOUNTER_BASE + ++$this->encounterCount, $date, $providerId, $facilityId],
+        );
+    }
+
+    private function addAppointment(string $date, string $status): void
+    {
+        QueryUtils::sqlInsert(
+            "INSERT INTO openemr_postcalendar_events (pc_catid, pc_multiple, pc_aid, pc_pid, pc_title, pc_time, pc_eventDate, pc_endDate, pc_startTime, pc_endTime, pc_duration, pc_facility, pc_apptstatus)
+             VALUES (5, 0, '1', ?, 'PHPUnit recall test', NOW(), ?, ?, '10:00:00', '10:15:00', 900, 3, ?)",
+            [(string) self::PID, $date, $date, $status],
+        );
     }
 
     /**
@@ -230,6 +320,11 @@ class RecallServiceTest extends TestCase
 
     private function removeFixtures(): void
     {
+        QueryUtils::sqlStatementThrowException("DELETE FROM form_encounter WHERE pid IN (?, ?)", [self::PID, self::OTHER_PID]);
+        QueryUtils::sqlStatementThrowException(
+            "DELETE FROM openemr_postcalendar_events WHERE pc_pid IN (?, ?)",
+            [(string) self::PID, (string) self::OTHER_PID],
+        );
         foreach ([self::PID, self::OTHER_PID] as $pid) {
             QueryUtils::sqlStatementThrowException("DELETE FROM medex_recalls WHERE r_pid = ?", [$pid]);
             QueryUtils::sqlStatementThrowException(

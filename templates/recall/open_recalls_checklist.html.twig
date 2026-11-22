@@ -1,0 +1,29 @@
+{#
+ # The patient's open recalls, each with a checkbox to mark it done with this visit.
+ # Shown in the encounter form and the appointment form; ticked ids are posted as recall_complete[].
+ #
+ # @var openRecalls list<OpenEMR\Services\Recall\OpenRecall>
+ # @var recallTypes array<string, string> option_id => title of the recall types
+ #
+ # @package   OpenEMR
+ # @link      https://www.open-emr.org
+ # @author    Christoph Burnicki <christoph@cherrypielabs.com>
+ # @copyright Copyright (c) 2026 Christoph Burnicki <christoph@cherrypielabs.com>
+ # @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ #}
+{% if openRecalls is not empty %}
+<fieldset id="open-recalls" class="mb-3">
+    <legend>{{ "Open Recalls"|xlt }}</legend>
+    <p class="small text-muted mb-1">{{ "Tick a recall if this visit takes care of it. It is then marked done on the Recall Board."|xlt }}</p>
+    {% for recall in openRecalls %}
+    <div class="form-check">
+        <input class="form-check-input" type="checkbox" name="recall_complete[]" value="{{ recall.id|attr }}" id="recall_complete_{{ recall.id|attr }}" />
+        <label class="form-check-label" for="recall_complete_{{ recall.id|attr }}">
+            {{ recall.dueDate|shortDate|text }}
+            {% if recall.type is not empty %}<b>{{ (recallTypes[recall.type] ?? recall.type)|text }}</b>{% endif %}
+            {{ recall.reason|text }}
+        </label>
+    </div>
+    {% endfor %}
+</fieldset>
+{% endif %}

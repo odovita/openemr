@@ -4526,6 +4526,13 @@ INSERT INTO list_options ( list_id, option_id, title, seq, is_default ) VALUES (
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, option_value) VALUES ('lists','Procedure_Billing','Procedure Billing',0, 1, 0);
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('Procedure_Billing','T','Third-Party',10,1,1);
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('Procedure_Billing','P','Self Pay',20,0,1);
+
+-- Recall Board: what a recall is for. Optional; sites edit the list under Administration > Lists.
+INSERT INTO list_options (list_id, option_id, title, seq, is_default, option_value) VALUES ('lists','recall_type','Recall Type',0,1,0);
+INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','examination','Examination',10,0,1);
+INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','vaccination','Vaccination',20,0,1);
+INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','medication','Medication Review',30,0,1);
+INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','lab','Lab Test',40,0,1);
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('Procedure_Billing','C','Bill Clinic',30,0,1);
 
 INSERT INTO list_options ( list_id, option_id, title, seq, is_default ) VALUES ('lists','proc_body_site','Procedure Body Sites', 1,0);
@@ -13690,6 +13697,7 @@ CREATE TABLE `medex_recalls` (
   `r_facility` int(11) NOT NULL,
   `r_provider` int(11) NOT NULL,
   `r_reason` varchar(255) DEFAULT NULL,
+  `r_type` varchar(31) NOT NULL DEFAULT '' COMMENT 'option_id from list recall_type',
   `r_created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `r_status` varchar(20) NOT NULL DEFAULT 'open' COMMENT 'open or done',
   `r_completed_at` datetime DEFAULT NULL COMMENT 'When the recall was marked done',

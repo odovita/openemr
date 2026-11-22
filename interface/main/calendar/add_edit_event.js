@@ -22,6 +22,10 @@ const OUT_OF_OFFICE_CAT_ID = '3';
 // This is for callback by the find-patient popup.
 function setpatient(pid, lname, fname, dob) {
     var f = document.forms[0];
+    // The open recalls listed belong to the patient the form opened with.
+    if (f.form_pid.value != pid) {
+        $('#open-recalls').remove();
+    }
     f.form_patient.value = lname + ', ' + fname;
     f.form_pid.value = pid;
     var dobstyle = (dob == '' || dob.substr(5, 10) == '00-00') ? '' : 'none';
