@@ -16,11 +16,15 @@ namespace OpenEMR\Services\Recall;
 
 final readonly class RecallDetails
 {
+    /**
+     * @param string $type option_id from the recall_type list, or '' when the recall has no type
+     */
     public function __construct(
         public \DateTimeImmutable $dueDate,
         public string $reason,
         public int $providerId,
         public int $facilityId,
+        public string $type = '',
     ) {
     }
 
@@ -40,12 +44,14 @@ final readonly class RecallDetails
         $reason = $form['new_reason'] ?? '';
         $provider = $form['new_provider'] ?? 0;
         $facility = $form['new_facility'] ?? 0;
+        $type = $form['new_type'] ?? '';
 
         return new self(
             $dueDate,
             is_string($reason) ? $reason : '',
             is_numeric($provider) ? (int) $provider : 0,
             is_numeric($facility) ? (int) $facility : 0,
+            is_string($type) ? $type : '',
         );
     }
 }

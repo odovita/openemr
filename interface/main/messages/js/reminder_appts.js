@@ -49,16 +49,9 @@ function setpatient(pid, lname = '', fname = '', dob = '', recallId = '') {
         }
     }).done(function (result) {
         obj = JSON.parse(result);
-        if (obj.DOLV > '') {
-            //check to see if this is an already scheduled appt for the future
-            //if so, do you really want a recall? Ask.
-            //Maybe that appt needs to be removed...
-            var now = moment(); //new Date()).format('YYYY-MM-DD'); //todays date
-            var dolv = moment(obj.DOLV); // another date
-            var duration = dolv.diff(now, 'days');
-            if (duration > '0') { //it's a future appt dude!
-                alert(xljs_NOTE + ': ' + xljs_PthsApSched + ' ' + obj.DOLV);
-            }
+        // A new recall for a patient who already has an appointment coming up may not be needed.
+        if (obj.next_appt && !recallId) {
+            alert(xljs_NOTE + ': ' + xljs_PthsApSched + ' ' + obj.next_appt);
         }
         $(".news").removeClass('nodisplay');
         $("#new_pid").val(obj.pid);
@@ -85,12 +78,13 @@ function setpatient(pid, lname = '', fname = '', dob = '', recallId = '') {
         $("#new_postal_code").val(obj.postal_code);
         $("#new_DOB").html(obj.DOB);
         $("#new_email").val(obj.email);
+        // "plus 1 year" counts from the last visit, or from today when there was none.
         if (obj.DOLV > '') {
-            $("#DOLV").val(obj.DOLV);
+            $("#DOLV").val(obj.DOLV).data('iso', obj.DOLV_iso);
         } else {
-            var today = moment().format('YYYY-MM-DD');
-            $("#DOLV").val(today);
+            $("#DOLV").val('').data('iso', moment().format('YYYY-MM-DD'));
         }
+        $("#new_type").val(obj.recall_type || '');
         //there is an openemr global for age display under X years old (eg. under "2", so == 17 months old)
         //not sure where it is though... or if we can use it here.
         $("#new_age").html(obj.age + ' years old');
@@ -436,6 +430,8 @@ function show_this(colorish = '') {
         var meets_pid = (pidV === '') || pidRE.test(d.pid);
         var meets_pname = (pnameV === '') || pnameRE.test(d.pname);
         var meets_color = (colorish === '') || (colorish == d.status);
+        var typeV = $("#form_type").val() || '';
+        var meets_type = (typeV === '') || (typeV === d.type);
         var meets_date = true;
 
         if (fromISO || toISO) {
@@ -450,7 +446,7 @@ function show_this(colorish = '') {
             }
         }
 
-        return meets_fac && meets_prov && meets_pid && meets_pname && meets_color && meets_date;
+        return meets_fac && meets_prov && meets_pid && meets_pname && meets_color && meets_type && meets_date;
     });
 
     visibleRows.show('400', 'linear');
@@ -509,7 +505,7 @@ $(function () {
         $(this).removeClass('yellow');
     });
     $("[name='new_recall_when']").change(function () {
-        var dolv = moment($("#DOLV").val());
+        var dolv = moment($("#DOLV").data('iso') || undefined);
         now = dolv.add($(this).val(), 'days').format(format_date_moment_js);
         $("#form_recall_date").val(now);
     });

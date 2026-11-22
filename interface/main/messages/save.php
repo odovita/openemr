@@ -200,12 +200,19 @@ if ($_REQUEST['action'] == "new_recall") {
         $result['PLAN'] = $result2['ORDER_DETAILS'];
     }
 
-    $query = "SELECT * FROM openemr_postcalendar_events WHERE pc_pid =? ORDER BY pc_eventDate DESC LIMIT 1";
-    $result2 = sqlQuery($query, [$targetPidInput]);
-    if ($result2) { //if they were never actually scheduled this would be blank
-        $result['DOLV']     = oeFormatShortDate($result2['pc_eventDate']);
-        $result['provider'] = $result2['pc_aid'];
-        $result['facility'] = $result2['pc_facility'];
+    // The last visit is the latest encounter; "plus 1 year" counts from it, and its provider and
+    // facility are the defaults for a new recall.
+    $recallService = new RecallService();
+    $lastVisit = $recallService->lastVisit($targetPidInput);
+    if ($lastVisit !== null) {
+        $result['DOLV']     = oeFormatShortDate($lastVisit->date);
+        $result['DOLV_iso'] = $lastVisit->date;
+        $result['provider'] = $lastVisit->providerId ?: null;
+        $result['facility'] = $lastVisit->facilityId ?: null;
+    }
+    $nextAppointment = $recallService->nextAppointmentDate($targetPidInput);
+    if ($nextAppointment !== null) {
+        $result['next_appt'] = oeFormatShortDate($nextAppointment);
     }
     /**
      * Is an existing Recall being edited?
@@ -219,6 +226,7 @@ if ($_REQUEST['action'] == "new_recall") {
     if (is_array($result3)) {
         $result['recall_date']  = oeFormatShortDate($result3['r_eventDate']);
         $result['PLAN']         = $result3['r_reason'];
+        $result['recall_type']  = $result3['r_type'];
         $result['facility']     = $result3['r_facility'];
         $result['provider']     = $result3['r_provider'];
     }

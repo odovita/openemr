@@ -24,6 +24,9 @@ use OpenEMR\Common\Database\QueryUtils;
 
 class RecallService
 {
+    /** The list (Administration > Lists) that holds the recall types. */
+    public const TYPE_LIST = 'recall_type';
+
     /**
      * Adds a recall for a patient. Other recalls of the patient are left alone.
      *
@@ -32,8 +35,8 @@ class RecallService
     public function create(int $pid, RecallDetails $details): int
     {
         return QueryUtils::sqlInsert(
-            "INSERT INTO medex_recalls (r_pid, r_reason, r_eventDate, r_provider, r_facility) VALUES (?, ?, ?, ?, ?)",
-            [$pid, $details->reason, $details->dueDate->format('Y-m-d'), $details->providerId, $details->facilityId],
+            "INSERT INTO medex_recalls (r_pid, r_type, r_reason, r_eventDate, r_provider, r_facility) VALUES (?, ?, ?, ?, ?, ?)",
+            [$pid, $details->type, $details->reason, $details->dueDate->format('Y-m-d'), $details->providerId, $details->facilityId],
         );
     }
 
@@ -41,8 +44,8 @@ class RecallService
     {
         // r_created = r_created keeps the creation time; the column otherwise updates itself.
         QueryUtils::sqlStatementThrowException(
-            "UPDATE medex_recalls SET r_reason = ?, r_eventDate = ?, r_provider = ?, r_facility = ?, r_created = r_created WHERE r_ID = ?",
-            [$details->reason, $details->dueDate->format('Y-m-d'), $details->providerId, $details->facilityId, $recallId],
+            "UPDATE medex_recalls SET r_type = ?, r_reason = ?, r_eventDate = ?, r_provider = ?, r_facility = ?, r_created = r_created WHERE r_ID = ?",
+            [$details->type, $details->reason, $details->dueDate->format('Y-m-d'), $details->providerId, $details->facilityId, $recallId],
         );
     }
 
@@ -55,6 +58,21 @@ class RecallService
             "UPDATE medex_recalls SET r_status = ?, r_completed_at = NOW(), r_completed_by = ?, r_created = r_created WHERE r_ID = ? AND r_status = ?",
             [RecallStatus::Done->value, $userId, $recallId, RecallStatus::Open->value],
         );
+    }
+
+    /**
+     * Marks the given recalls of a patient as done, as ticked in the encounter or appointment form.
+     * Ids that belong to another patient are ignored.
+     *
+     * @param list<int> $recallIds
+     */
+    public function completeForPatient(int $pid, array $recallIds, int $userId): void
+    {
+        foreach ($recallIds as $recallId) {
+            if ($this->patientIdOf($recallId) === $pid) {
+                $this->complete($recallId, $userId);
+            }
+        }
     }
 
     public function reopen(int $recallId): void
@@ -101,6 +119,86 @@ class RecallService
         $ids = QueryUtils::fetchTableColumn("SELECT r_ID FROM medex_recalls WHERE r_pid = ? ORDER BY r_ID", 'r_ID', [$pid]);
 
         return array_map(intval(...), array_values(array_filter($ids, is_numeric(...))));
+    }
+
+    /**
+     * @return list<OpenRecall> the patient's open recalls, earliest due first
+     */
+    public function openRecallsOfPatient(int $pid): array
+    {
+        $rows = QueryUtils::fetchRecords(
+            "SELECT r_ID, r_eventDate, r_type, r_reason FROM medex_recalls WHERE r_pid = ? AND r_status = ? ORDER BY r_eventDate, r_ID",
+            [$pid, RecallStatus::Open->value],
+        );
+
+        $recalls = [];
+        foreach ($rows as $row) {
+            $recalls[] = new OpenRecall(
+                is_numeric($row['r_ID'] ?? null) ? (int) $row['r_ID'] : 0,
+                is_string($row['r_eventDate'] ?? null) ? $row['r_eventDate'] : '',
+                is_string($row['r_type'] ?? null) ? $row['r_type'] : '',
+                is_string($row['r_reason'] ?? null) ? $row['r_reason'] : '',
+            );
+        }
+
+        return $recalls;
+    }
+
+    /**
+     * The patient's most recent encounter up to today, or null when there is none.
+     */
+    public function lastVisit(int $pid): ?LastVisit
+    {
+        $row = QueryUtils::querySingleRow(
+            "SELECT DATE(date) AS visit_date, provider_id, facility_id FROM form_encounter
+             WHERE pid = ? AND DATE(date) <= CURDATE() ORDER BY date DESC, id DESC LIMIT 1",
+            [$pid],
+        );
+        if (!is_array($row) || !is_string($row['visit_date'] ?? null)) {
+            return null;
+        }
+
+        return new LastVisit(
+            $row['visit_date'],
+            is_numeric($row['provider_id'] ?? null) ? (int) $row['provider_id'] : 0,
+            is_numeric($row['facility_id'] ?? null) ? (int) $row['facility_id'] : 0,
+        );
+    }
+
+    /**
+     * @return ?string YYYY-MM-DD of the patient's next calendar appointment from today on that is
+     *                 not cancelled, or null when none is scheduled
+     */
+    public function nextAppointmentDate(int $pid): ?string
+    {
+        $date = QueryUtils::fetchSingleValue(
+            "SELECT MIN(pc_eventDate) AS next_date FROM openemr_postcalendar_events
+             WHERE pc_pid = ? AND pc_eventDate >= CURDATE() AND pc_apptstatus NOT IN ('x', '%')",
+            'next_date',
+            [(string) $pid],
+        );
+
+        return is_string($date) ? $date : null;
+    }
+
+    /**
+     * @return array<string, string> option_id => title of the active recall types, in list order
+     */
+    public function types(): array
+    {
+        $rows = QueryUtils::fetchRecords(
+            "SELECT option_id, title FROM list_options WHERE list_id = ? AND activity = 1 ORDER BY seq, title",
+            [self::TYPE_LIST],
+        );
+
+        $types = [];
+        foreach ($rows as $row) {
+            if (is_string($row['option_id'] ?? null) && is_string($row['title'] ?? null)) {
+                $types[$row['option_id']] = xl_list_label($row['title']);
+            }
+        }
+
+        return $types;
     }
 
     /**

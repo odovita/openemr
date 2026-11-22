@@ -16,7 +16,9 @@
 $sessionAllowWrite = true;
 require_once(__DIR__ . "/../../globals.php");
 
+use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\Common\Http\CurrentRequest;
 use OpenEMR\Common\Session\PatientSessionUtil;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Common\Uuid\UuidRegistry;
@@ -27,6 +29,8 @@ use OpenEMR\Services\FacilityService;
 use OpenEMR\Services\ListService;
 use OpenEMR\Services\PatientIssuesService;
 use OpenEMR\Services\PatientService;
+use OpenEMR\Services\Recall\RecallCompletionRequest;
+use OpenEMR\Services\Recall\RecallService;
 
 // Hoist legacy `globals.php` locals so PHPStan can see them (#11792 Phase 5).
 $srcdir = OEGlobalsBag::getInstance()->getSrcDir();
@@ -187,6 +191,13 @@ setencounter($encounter);
 // always delete the issues for this encounter
 $patientIssueService = new PatientIssuesService();
 $patientIssueService->replaceIssuesForEncounter($pid, $encounter, $_POST['issues'] ?? [], $session->get('authUserID'));
+
+// Recalls the user ticked as taken care of by this visit.
+$ticked = RecallCompletionRequest::recallIds(CurrentRequest::get()->request->all());
+if ($ticked !== [] && AclMain::aclCheckCore('patients', 'appt', '', ['write', 'wsome'])) {
+    $authUserId = $session->get('authUserID');
+    (new RecallService())->completeForPatient((int) $pid, $ticked, is_numeric($authUserId) ? (int) $authUserId : 0);
+}
 
 $result4 = sqlStatement("SELECT fe.encounter,fe.date,openemr_postcalendar_categories.pc_catname FROM form_encounter AS fe " .
     " left join openemr_postcalendar_categories on fe.pc_catid=openemr_postcalendar_categories.pc_catid  WHERE fe.pid = ? order by fe.date desc", [$pid]);
