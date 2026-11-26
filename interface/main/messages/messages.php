@@ -140,7 +140,9 @@ if (!empty($_REQUEST['go'])) { ?>
         $MedEx->display->display_add_recall('new', $editRecallId > 0 ? $editRecallId : null);
     } elseif ($_REQUEST['go'] == 'Recalls') {
         echo "<title>" . xlt('Recall Board') . "</title>";
-        $recallStatus = RecallStatus::tryFrom(CurrentRequest::get()->request->getString('form_status')) ?? RecallStatus::Open;
+        // "all" shows open and completed recalls together.
+        $statusFilter = CurrentRequest::get()->request->getString('form_status');
+        $recallStatus = $statusFilter === 'all' ? null : (RecallStatus::tryFrom($statusFilter) ?? RecallStatus::Open);
         $MedEx->display->display_recalls($logged_in, $recallStatus);
     } elseif ((($_REQUEST['go'] == "setup") || ($_REQUEST['go'] == 'Preferences')) && ($logged_in)) {
         echo "<title>MedEx: " . xlt('Preferences') . "</title>";

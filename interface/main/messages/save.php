@@ -316,11 +316,22 @@ if ($_REQUEST['action'] == "process") {
     $recallService = new RecallService();
     $progressType = RecallProgressType::tryFrom($post->getString('item'));
     $notes = $post->getString('msg_notes');
-    if (($progressType === RecallProgressType::Phone) || (($progressType === RecallProgressType::Notes) && ($notes !== ''))) {
-        if ($recallIds !== []) {
+    if (($progressType === RecallProgressType::Phone) || ($progressType === RecallProgressType::Notes)) {
+        $saved = $recallIds !== [] && ($progressType === RecallProgressType::Phone || trim($notes) !== '');
+        if ($saved) {
             $recallService->recordProgress($recallIds[0], $progressType, $authUserID, $notes);
         }
-        return "done";
+        // The board shows the new entry right away, in the same form as the saved ones.
+        $user = QueryUtils::querySingleRow("SELECT fname, lname FROM users WHERE id = ?", [$authUserID]);
+        $userName = is_array($user) ? trim((is_string($user['fname'] ?? null) ? $user['fname'] : '') . ' ' . (is_string($user['lname'] ?? null) ? $user['lname'] : '')) : '';
+        $today = oeFormatShortDate(date('Y-m-d'));
+        header('Content-Type: application/json');
+        echo json_encode([
+            'saved' => $saved,
+            'when' => (is_string($today) ? $today : date('Y-m-d')) . ' @ ' . date('g:iA'),
+            'who' => $userName,
+        ]);
+        exit;
     }
     $pidList = [];
     foreach ($recallIds as $recallId) {

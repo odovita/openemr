@@ -234,6 +234,17 @@ function process_this(material, id, eid = '') {
             'csrf_token_form': $("input[name='csrf_token_form']").first().val()
         }
     }).done(function (result) {
+        if (material === 'notes') {
+            if (result && result.saved) {
+                // Show the note like the saved ones and empty the field, so leaving it again does not save it twice.
+                var line = $('<span class="left"></span>')
+                    .append($('<b></b>').text($("#msg_notes_" + id).data('noteLabel')))
+                    .append(document.createTextNode(' ' + result.when + ', ' + result.who + ': ' + notes));
+                $("#recall_" + id + " .recall-progress").append(line).append('<br />');
+                $("#msg_notes_" + id).val('');
+            }
+            return;
+        }
         if (material === 'labels') window.open("../../patient_file/addr_appt_label.php", "_blank");
         if (material === 'postcards') window.open("print_postcards.php", "rbot");
         //now change the checkmark to a date, turn it red and leave a comment
@@ -545,7 +556,9 @@ $(function () {
         }
     });
 
+    // The board loads only the recalls inside the date range, so a new range reloads it.
     $("#form_from_date, #form_to_date").on('change', function () {
-        show_this();
+        top.restoreSession();
+        this.form.submit();
     });
 });
