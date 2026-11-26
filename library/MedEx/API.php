@@ -1986,7 +1986,10 @@ class Display extends Base
         </div>
         <?php
     }
-    public function display_recalls($logged_in, RecallStatus $rcb_status = RecallStatus::Open)
+    /**
+     * @param ?RecallStatus $rcb_status null shows open and completed recalls together
+     */
+    public function display_recalls($logged_in, ?RecallStatus $rcb_status = RecallStatus::Open)
     {
         global $MedEx;
         global $rcb_selectors;
@@ -1995,8 +1998,8 @@ class Display extends Base
 
         $session = SessionWrapperFactory::getInstance()->getActiveSession();
         //let's get all the recalls the user requests, or if no dates set use defaults
-        // Without a From date the open list starts at the oldest recall, so an overdue recall never drops off the board.
-        $from_date = (!empty($_REQUEST['form_from_date'])) ? DateToYYYYMMDD(strip_tags((string) $_REQUEST['form_from_date'])) : ($rcb_status === RecallStatus::Open ? '' : date('Y-m-d', strtotime('-6 months')));
+        // Without a From date the list starts at the oldest recall, so an overdue open recall never drops off the board.
+        $from_date = (!empty($_REQUEST['form_from_date'])) ? DateToYYYYMMDD(strip_tags((string) $_REQUEST['form_from_date'])) : ($rcb_status === RecallStatus::Done ? date('Y-m-d', strtotime('-6 months')) : '');
         $recall_types = (new RecallService())->types();
         //limit date range for initial Board to keep us sane and not tax the server too much
 
@@ -2010,9 +2013,8 @@ class Display extends Base
              $ptkr_time = substr((string) OEGlobalsBag::getInstance()->get('ptkr_end_date'), 1, 1);
              $ptkr_future_time = mktime(0, 0, 0, date('m'), date('d') + $ptkr_time, date('Y'));
         }
+        // By default the board shows what is due or overdue; a later To date brings in future recalls.
         $to_date = date('Y-m-d', $ptkr_future_time);
-        // The Flow Board range defaults to today only; the Recall Board looks ahead at least three months.
-        $to_date = max($to_date, date('Y-m-d', strtotime('+3 months')));
         //prevSetting to_date?
 
         $to_date = (!empty($_REQUEST['form_to_date'])) ? DateToYYYYMMDD(strip_tags((string) $_REQUEST['form_to_date'])) : $to_date;
@@ -2132,6 +2134,7 @@ class Display extends Base
                                     <select class="form-control" id="form_status" name="form_status" onchange="$('#form_from_date').val(''); top.restoreSession(); this.form.submit();">
                                         <option value="<?php echo attr(RecallStatus::Open->value); ?>"><?php echo xlt('Open Recalls'); ?></option>
                                         <option value="<?php echo attr(RecallStatus::Done->value); ?>" <?php echo $rcb_status === RecallStatus::Done ? 'selected' : ''; ?>><?php echo xlt('Completed Recalls'); ?></option>
+                                        <option value="all" <?php echo $rcb_status === null ? 'selected' : ''; ?>><?php echo xlt('All Recalls'); ?></option>
                                     </select>
                                 </div>
                             </div>
@@ -2248,16 +2251,24 @@ class Display extends Base
         $content = ob_get_clean();
         echo $content;
     }
-    public function get_recalls(string $from_date = '', string $to_date = '', string $rcb_facility = '', string $rcb_provider = '', string $patient_id = '', string $patient_name = '', RecallStatus $status = RecallStatus::Open): array
+    /**
+     * @param ?RecallStatus $status null returns open and completed recalls
+     */
+    public function get_recalls(string $from_date = '', string $to_date = '', string $rcb_facility = '', string $rcb_provider = '', string $patient_id = '', string $patient_name = '', ?RecallStatus $status = RecallStatus::Open): array
     {
         $recalls = [];
 
         $query = "SELECT medex_recalls.*, pat.*, done_by.fname AS completed_by_fname, done_by.lname AS completed_by_lname
                   FROM medex_recalls JOIN patient_data AS pat ON pat.pid=medex_recalls.r_pid
                   LEFT JOIN users AS done_by ON done_by.id = medex_recalls.r_completed_by
-                  WHERE r_status = ? AND r_eventDate <= ? AND IFNULL(pat.deceased_date,0) = 0";
+                  WHERE r_eventDate <= ? AND IFNULL(pat.deceased_date,0) = 0";
 
-        $params = [$status->value, $to_date];
+        $params = [$to_date];
+
+        if ($status !== null) {
+            $query .= " AND r_status = ?";
+            $params[] = $status->value;
+        }
 
         if ($from_date !== '') {
             $query .= " AND r_eventDate >= ?";
@@ -2337,7 +2348,6 @@ class Display extends Base
             );
             $recall_pid = is_numeric($row['pid'] ?? null) ? (int) $row['pid'] : 0;
             $type_id = is_string($row['r_type'] ?? null) ? $row['r_type'] : '';
-            $created_on = is_string($row['r_created'] ?? null) ? substr($row['r_created'], 0, 10) : '';
             $last_visit = $recall_service->lastVisit($recall_pid);
             $next_appt = $recall_service->nextAppointmentDate($recall_pid);
             if (empty($show['status'])) {
@@ -2375,9 +2385,6 @@ class Display extends Base
             echo '<td class="divTableCell appt_date">' . text(oeFormatShortDate($recall['r_eventDate']));
             if ($is_open && $due_date < date('Y-m-d')) {
                 echo ' <span class="badge badge-danger">' . xlt('Overdue') . '</span>';
-            }
-            if ($is_open && $last_visit !== null && $created_on !== '' && $last_visit->date > $created_on) {
-                echo ' <span class="badge badge-info" data-toggle="tooltip" data-placement="auto" title="' . xla('The patient had a visit after this recall was entered. Mark it done if that visit took care of it.') . '">' . xlt('Seen since') . '</span>';
             }
             if ($type_id !== '') {
                 echo '<br /><b>' . text($recall_types[$type_id] ?? $type_id) . '</b>';
@@ -2446,7 +2453,8 @@ class Display extends Base
 
                 echo '  <td class="divTableCell text-left msg_resp">';
                 //    if phone call made show each in progress
-                echo '<textarea onblur="process_this(\'notes\',\'' . attr($recall_id) . '\',\'' . attr($recall_id) . '\');" name="msg_notes" id="msg_notes_' . attr($recall_id) . '" style="width:90%;height:30px;">' . nl2br(text($recall['NOTES'])) . '</textarea>';
+                // Each note is saved as its own progress entry, so the field starts empty.
+                echo '<textarea onblur="process_this(\'notes\',\'' . attr($recall_id) . '\',\'' . attr($recall_id) . '\');" name="msg_notes" id="msg_notes_' . attr($recall_id) . '" placeholder="' . xla('Add a note') . '" data-note-label="' . xla('Note') . '" style="width:90%;height:30px;"></textarea>';
                 echo '</td>';
             }
             echo '  <td class="divTableCell text-left msg_resp">
@@ -2459,7 +2467,8 @@ class Display extends Base
                 echo ' ' . ($completed_by !== '' ? text($completed_by) : xlt('automatically')) . '</span><br />';
                 echo '<button type="button" class="btn btn-sm btn-secondary mb-1" onclick="reopen_Recall(\'' . attr($recall_id) . '\')">' . xlt('Reopen') . '</button><br />';
             }
-            echo $show['progression'];
+            // Already escaped where it is built in show_progress_recall().
+            echo '<div class="recall-progress">' . (is_string($show['progression']) ? $show['progression'] : '') . '</div>';
 
             if ($show['appt']) {
                 echo "<span onclick=\"newEvt('" . attr($prog['pid']) . "','" . attr($show['pc_eid']) . "');\" class='btn btn-danger text-center' data-toggle='tooltip' data-placement='auto'  title='" . xla('Appointment made by') . " " . attr($prog['who']) . " " . xla('on') . " " . attr($prog['when']) . "'><b>" . xlt('Appt{{Abbreviation for appointment}}') . ":</b> " . text($show['appt']) . "<br />";
@@ -2539,7 +2548,7 @@ class Display extends Base
                 if ($progress['msg_type'] == 'phone') { //ie. a manual phone call, not an AVM
                     $show['progression'] .= "<span class='left' data-toggle='tooltip' data-placement='auto'  title='" . xla('Phone call made by') . " " . attr($who_name) . "'><b>" . xlt('Phone') . "</b> " . text($when) . "</span></br />\n";
                 } elseif ($progress['msg_type'] == 'notes') {
-                    $show['progression'] .= "<span class='left' data-toggle='tooltip' data-placement='auto'  title='" . xla('Notes by') . " " . attr($who_name) . " on " . attr($when) . "'><b>" . xlt('Note') . ":</b> " . text($progress['msg_extra_text']) . "</span></br />\n";
+                    $show['progression'] .= "<span class='left'><b>" . xlt('Note') . "</b> " . text($when) . ", " . text($who_name) . ": " . text($progress['msg_extra_text']) . "</span><br />\n";
                 } elseif ($progress['msg_type'] == 'postcards') {
                     $show['progression'] .= "<span class='left' data-toggle='tooltip' data-placement='auto'  title='" . xla('Postcard printed by') . " " . attr($who_name) . "'><b>" . xlt('Postcard') . ":</b> " . text($when) . "</span></br />\n";
                 } elseif ($progress['msg_type'] == 'labels') {

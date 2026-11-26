@@ -24312,11 +24312,6 @@ $ignoreErrors[] = [
     'path' => __DIR__ . '/../../library/MedEx/API.php',
 ];
 $ignoreErrors[] = [
-    'message' => '#^Cannot access offset \'NOTES\' on mixed\\.$#',
-    'count' => 1,
-    'path' => __DIR__ . '/../../library/MedEx/API.php',
-];
-$ignoreErrors[] = [
     'message' => '#^Cannot access offset \'NotAllowed\' on mixed\\.$#',
     'count' => 3,
     'path' => __DIR__ . '/../../library/MedEx/API.php',
