@@ -219,6 +219,19 @@ class RecallService
     }
 
     /**
+     * Store the practice-wide Recall Board settings. They take effect on the next page load.
+     */
+    public function saveBoardSettings(RecallBoardSettings $settings): void
+    {
+        foreach ($settings->toGlobals() as $name => $value) {
+            QueryUtils::sqlStatementThrowException(
+                "INSERT INTO globals (gl_name, gl_index, gl_value) VALUES (?, 0, ?) ON DUPLICATE KEY UPDATE gl_value = VALUES(gl_value)",
+                [$name, $value],
+            );
+        }
+    }
+
+    /**
      * The value of medex_outgoing.msg_pc_eid for a patient's recalls. The MedEx service knows a
      * recall only by this key, so it must not change.
      */

@@ -14,10 +14,12 @@
 
 namespace MedExApi;
 
+use OpenEMR\Common\Acl\AclMain;
 use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Core\OEGlobalsBag;
+use OpenEMR\Services\Recall\RecallBoardSettings;
 use OpenEMR\Services\Recall\RecallContactUpdate;
 use OpenEMR\Services\Recall\RecallDetails;
 use OpenEMR\Services\Recall\RecallService;
@@ -2007,7 +2009,10 @@ class Display extends Base
 
         $recalls = $this->get_recalls(is_string($from_date) ? $from_date : '', is_string($to_date) ? $to_date : '', is_string($rcb_facility) ? $rcb_facility : '', is_string($rcb_provider) ? $rcb_provider : '', $patient_id, $patient_name, $rcb_status);
 
-        $processed = $this->recall_board_process($logged_in, $recalls, $events ?? '');
+        // How the practice works its recalls decides which reminder columns the board shows.
+        $board_settings = RecallBoardSettings::fromGlobals(OEGlobalsBag::getInstance());
+        $can_configure_board = AclMain::aclCheckCore('admin', 'super');
+        $processed = $this->recall_board_process($logged_in, $recalls, $events ?? '', $board_settings);
         ob_start();
 
         ?>
@@ -2160,6 +2165,31 @@ class Display extends Base
                     <i class="far fa-square fa-stack-2x"></i>
                     <i id="print_caret" class='fas fa-caret-<?php echo $caret = ($rcb_selectors === 'none') ? 'down' : 'up'; ?> fa-stack-1x'></i>
                 </span>
+                <?php if ($can_configure_board) { ?>
+                <span class="fa-stack fa-lg small mr-1" id="rcb_settings_toggle" role="button" data-toggle="collapse" data-target="#rcb_settings" aria-expanded="false" aria-controls="rcb_settings" title="<?php echo xla('Recall Board settings for the whole practice'); ?>" style="position: relative; float: right; top: 0;">
+                    <i class="far fa-square fa-stack-2x"></i>
+                    <i class="fas fa-cog fa-stack-1x"></i>
+                </span>
+                <div id="rcb_settings" class="collapse card card-body text-left mb-3" style="clear: both;" data-error="<?php echo xla('The settings could not be saved.'); ?>">
+                    <h5><?php echo xlt('Recall Board settings for the whole practice'); ?></h5>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="<?php echo attr(RecallBoardSettings::MAIL); ?>" value="1" <?php echo $board_settings->showMail ? 'checked' : ''; ?> />
+                        <label class="form-check-label" for="<?php echo attr(RecallBoardSettings::MAIL); ?>"><?php echo xlt('Reminders by mail'); ?>: <?php echo xlt('show the Postcards and Labels columns'); ?></label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="<?php echo attr(RecallBoardSettings::PHONE); ?>" value="1" <?php echo $board_settings->showPhone ? 'checked' : ''; ?> />
+                        <label class="form-check-label" for="<?php echo attr(RecallBoardSettings::PHONE); ?>"><?php echo xlt('Reminders by phone'); ?>: <?php echo xlt('show the column to log calls and schedule appointments'); ?></label>
+                    </div>
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="<?php echo attr(RecallBoardSettings::REQUIRE_TYPE); ?>" value="1" <?php echo $board_settings->requireType ? 'checked' : ''; ?> />
+                        <label class="form-check-label" for="<?php echo attr(RecallBoardSettings::REQUIRE_TYPE); ?>"><?php echo xlt('Every recall needs a type'); ?></label>
+                    </div>
+                    <small class="form-text text-muted mb-2"><?php echo xlt('These settings apply to every user. They are also under Administration > Config > Appointments.'); ?></small>
+                    <div>
+                        <button type="button" class="btn btn-primary btn-save btn-sm" onclick="save_board_settings();"><?php echo xlt('Save'); ?></button>
+                    </div>
+                </div>
+                <?php } ?>
                 <?php if ($logged_in) { ?>
                 <ul class="nav nav-tabs <?php echo $last_col_width; ?>" id="medex-recall-nav">
                     <li class="whitish"><a onclick="show_this();" class="nav-link"><?php echo xlt('All'); ?></a></li>
@@ -2173,7 +2203,7 @@ class Display extends Base
                    <div class="tab-pane active" id="tab-all">
                         <?php
                         $has_recall = !empty($processed['ALL']);
-                        $this->recall_board_top($has_recall);
+                        $this->recall_board_top($has_recall, $board_settings);
                         if ($has_recall) {
                             // Output pre-built HTML (escaped at construction in recall_board_process)
                             echo is_array($processed) ? ($processed['ALL'] ?? '') : ''; // nosemgrep: echoed-request
@@ -2291,7 +2321,7 @@ class Display extends Base
         return $recalls;
     }
 
-    private function recall_board_process($logged_in, $recalls, $events = '')
+    private function recall_board_process($logged_in, $recalls, $events = '', RecallBoardSettings $board_settings = new RecallBoardSettings())
     {
         global $MedEx;
         $count_facilities = 0;
@@ -2414,31 +2444,41 @@ class Display extends Base
             echo '</td>';
 
             // Postcards, labels, phone calls and notes are logged per recall, so the inputs carry the recall id.
+            // The mail and phone columns appear only when the practice works its recalls that way.
             if (!$is_open) {
-                echo '<td class="divTableCell postcards"></td><td class="divTableCell labels"></td><td class="divTableCell msg_manual"></td><td class="divTableCell msg_resp"></td>';
+                if ($board_settings->showMail) {
+                    echo '<td class="divTableCell postcards"></td><td class="divTableCell labels"></td>';
+                }
+                if ($board_settings->showPhone) {
+                    echo '<td class="divTableCell msg_manual"></td>';
+                }
+                echo '<td class="divTableCell msg_resp"></td>';
             } else {
-                if ($show['postcard'] > '') {
-                    echo '<td class="divTableCell text-center postcards">' . text($show['postcard']) . '</td>';
-                } else {
-                    echo '<td class="divTableCell text-center postcards"><input type="checkbox" name="postcards" id="postcards[]" value="' . attr($recall_id) . '" /></td>';
-                }
+                if ($board_settings->showMail) {
+                    if ($show['postcard'] > '') {
+                        echo '<td class="divTableCell text-center postcards">' . text($show['postcard']) . '</td>';
+                    } else {
+                        echo '<td class="divTableCell text-center postcards"><input type="checkbox" name="postcards" id="postcards[]" value="' . attr($recall_id) . '" /></td>';
+                    }
 
-                if ($show['label'] > '') {
-                    echo '<td class="divTableCell text-center labels">' . text($show['label']) . '</td>';
-                } else {
-                    echo '<td class="divTableCell text-center labels"><input type="checkbox" name="labels" id="labels[]" value="' . attr($recall_id) . '" /></td>';
+                    if ($show['label'] > '') {
+                        echo '<td class="divTableCell text-center labels">' . text($show['label']) . '</td>';
+                    } else {
+                        echo '<td class="divTableCell text-center labels"><input type="checkbox" name="labels" id="labels[]" value="' . attr($recall_id) . '" /></td>';
+                    }
                 }
-                echo '  <td class="divTableCell text-center msg_manual"><span class="fa fa-fw spaced_icon" >
+                if ($board_settings->showPhone) {
+                    echo '  <td class="divTableCell text-center msg_manual"><span class="fa fa-fw spaced_icon" >
                             <input type="checkbox" name="msg_phone" id="msg_phone_' . attr($recall_id) . '" onclick="process_this(\'phone\',\'' . attr($recall_id) . '\',\'' . attr($recall_id) . '\')" />
                     </span>';
-                echo '    <span data-toggle="tooltip" data-placement="auto" title="' . xla('Scheduling') . '" class="fa fa-calendar-check-o fa-fw" onclick="newEvt(\'' . attr($recall['pid']) . '\',\'\');">
+                    echo '    <span data-toggle="tooltip" data-placement="auto" title="' . xla('Scheduling') . '" class="fa fa-calendar-check-o fa-fw" onclick="newEvt(\'' . attr($recall['pid']) . '\',\'\');">
                     </span>';
-                echo '</td>';
+                    echo '</td>';
+                }
 
                 echo '  <td class="divTableCell text-left msg_resp">';
-                //    if phone call made show each in progress
                 // Each note is saved as its own progress entry, so the field starts empty.
-                echo '<textarea onblur="process_this(\'notes\',\'' . attr($recall_id) . '\',\'' . attr($recall_id) . '\');" name="msg_notes" id="msg_notes_' . attr($recall_id) . '" placeholder="' . xla('Add a note') . '" data-note-label="' . xla('Note') . '" style="width:90%;height:30px;"></textarea>';
+                echo '<textarea onblur="process_this(\'notes\',\'' . attr($recall_id) . '\',\'' . attr($recall_id) . '\');" name="msg_notes" id="msg_notes_' . attr($recall_id) . '" placeholder="' . xla('Add a note') . '" data-note-label="' . xla('Note') . '" class="form-control form-control-sm" rows="3"></textarea>';
                 echo '</td>';
             }
             echo '  <td class="divTableCell text-left msg_resp">
@@ -2725,7 +2765,7 @@ class Display extends Base
         }
         return $pat;
     }
-    private function recall_board_top(bool $has_recall = false)
+    private function recall_board_top(bool $has_recall = false, RecallBoardSettings $board_settings = new RecallBoardSettings())
     {
         if (!$has_recall) {
             echo '<div id="no_recalls_message" class="alert alert-info text-center">' . xlt('No Recalls Found') . '</div>';
@@ -2746,6 +2786,7 @@ class Display extends Base
                         <th>
                             <?php echo xlt('Contacts'); ?>
                         </th>
+                        <?php if ($board_settings->showMail) { ?>
                         <th>
                             <?php echo xlt('Postcards'); ?>
                             <span onclick="top.restoreSession(); checkAll('postcards',true);" class="fa fa-square-o fa-lg" id="chk_postcards"></span>
@@ -2756,10 +2797,13 @@ class Display extends Base
                             <span onclick="checkAll('labels',true);" class="fa fa-square-o fa-lg" id="chk_labels"></span>
                             <span onclick="process_this('labels');" class="fa fa-print fa-lg"></span>
                         </th>
+                        <?php } ?>
+                        <?php if ($board_settings->showPhone) { ?>
                         <th>
                             <?php echo xlt('Office') . ": " . xlt('Phone'); ?>
                         </th>
-                        <th>
+                        <?php } ?>
+                        <th style="min-width: 14em;">
                             <?php echo xlt('Notes'); ?>
                         </th>
                         <th>
@@ -2850,14 +2894,15 @@ class Display extends Base
 
                     </div>
                     <?php $form_recall_types = (new RecallService())->types(); ?>
+                    <?php $type_required = RecallBoardSettings::fromGlobals(OEGlobalsBag::getInstance())->requireType; ?>
                     <?php if ($form_recall_types !== []) { ?>
                     <div class="row divTableBody prefs">
                         <div class="text-right form-group col-4 col-md-4 divTableCell divTableHeading">
-                            <label for="new_type"><?php echo xlt('Type'); ?></label>
+                            <label for="new_type"><?php echo xlt('Type'); ?><?php echo $type_required ? '<span class="text-danger">*</span>' : ''; ?></label>
                         </div>
                         <div class="form-group col-8 col-md-8 divTableCell indent20">
-                            <select class="form-control" name="new_type" id="new_type">
-                                <option value=""><?php echo xlt('Unassigned'); ?></option>
+                            <select class="form-control" name="new_type" id="new_type" <?php echo $type_required ? 'required' : ''; ?>>
+                                <option value=""><?php echo $type_required ? xlt('Choose a type') : xlt('Unassigned'); ?></option>
                                 <?php foreach ($form_recall_types as $type_id => $type_title) { ?>
                                 <option value="<?php echo attr($type_id); ?>"><?php echo text($type_title); ?></option>
                                 <?php } ?>
@@ -3057,6 +3102,7 @@ class Display extends Base
                 date_required: <?php echo xlj('Please select a recall date'); ?>,
                 provider_required: <?php echo xlj('Please select a provider'); ?>,
                 facility_required: <?php echo xlj('Please select a facility'); ?>,
+                type_required: <?php echo xlj('Please select a recall type'); ?>,
                 no_recalls_found: <?php echo xlj('No Recalls Found'); ?>
             };
 

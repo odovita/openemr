@@ -3,7 +3,7 @@
 --
 -- Keep v_database in sync with $v_database in version.php.
 -- CI will fail if they don't match.
--- v_database: 556
+-- v_database: 557
 --
 
 --
@@ -4515,6 +4515,7 @@ INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) 
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','vaccination','Vaccination',20,0,1);
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','medication','Medication Review',30,0,1);
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','lab','Lab Test',40,0,1);
+INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','other','Other',90,0,1);
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('Procedure_Billing','C','Bill Clinic',30,0,1);
 
 INSERT INTO list_options ( list_id, option_id, title, seq, is_default ) VALUES ('lists','proc_body_site','Procedure Body Sites', 1,0);

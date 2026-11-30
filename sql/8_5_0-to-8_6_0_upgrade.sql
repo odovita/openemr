@@ -144,3 +144,21 @@ INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) 
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','medication','Medication Review',30,0,1);
 INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','lab','Lab Test',40,0,1);
 #EndIf
+
+-- A catch-all type, so a practice can require a type on every recall.
+#IfNotRow2D list_options list_id recall_type option_id other
+INSERT INTO list_options (list_id, option_id, title, seq, is_default, activity) VALUES ('recall_type','other','Other',90,0,1);
+#EndIf
+
+-- Recall Board settings: the reminder columns stay as they were until a practice turns them off.
+#IfNotRow globals gl_name rcb_show_mail
+INSERT INTO `globals` (`gl_name`, `gl_index`, `gl_value`) VALUES ('rcb_show_mail', 0, '1');
+#EndIf
+
+#IfNotRow globals gl_name rcb_show_phone
+INSERT INTO `globals` (`gl_name`, `gl_index`, `gl_value`) VALUES ('rcb_show_phone', 0, '1');
+#EndIf
+
+#IfNotRow globals gl_name rcb_require_type
+INSERT INTO `globals` (`gl_name`, `gl_index`, `gl_value`) VALUES ('rcb_require_type', 0, '0');
+#EndIf

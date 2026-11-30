@@ -17,6 +17,7 @@ namespace OpenEMR\Tests\Services\Recall;
 use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Services\Recall\LastVisit;
 use OpenEMR\Services\Recall\OpenRecall;
+use OpenEMR\Services\Recall\RecallBoardSettings;
 use OpenEMR\Services\Recall\RecallDetails;
 use OpenEMR\Services\Recall\RecallProgressType;
 use OpenEMR\Services\Recall\RecallService;
@@ -305,6 +306,35 @@ class RecallServiceTest extends TestCase
             "SELECT r_eventDate, r_reason, r_provider, r_facility, r_status FROM medex_recalls WHERE r_pid = ? ORDER BY r_ID",
             [$pid],
         );
+    }
+
+    #[Test]
+    public function boardSettingsAreStoredAsGlobalsAndCanBeChanged(): void
+    {
+        $names = array_keys((new RecallBoardSettings())->toGlobals());
+        $placeholders = implode(', ', array_fill(0, count($names), '?'));
+        $before = QueryUtils::fetchRecords("SELECT gl_name, gl_index, gl_value FROM globals WHERE gl_name IN ($placeholders)", $names);
+        $stored = static fn(): array => array_column(
+            QueryUtils::fetchRecords("SELECT gl_name, gl_value FROM globals WHERE gl_index = 0 AND gl_name IN ($placeholders)", $names),
+            'gl_value',
+            'gl_name',
+        );
+
+        try {
+            $this->service->saveBoardSettings(new RecallBoardSettings(false, true, true));
+            $this->assertEquals(['rcb_show_mail' => '0', 'rcb_show_phone' => '1', 'rcb_require_type' => '1'], $stored());
+
+            $this->service->saveBoardSettings(new RecallBoardSettings(true, false, false));
+            $this->assertEquals(['rcb_show_mail' => '1', 'rcb_show_phone' => '0', 'rcb_require_type' => '0'], $stored());
+        } finally {
+            QueryUtils::sqlStatementThrowException("DELETE FROM globals WHERE gl_name IN ($placeholders)", $names);
+            foreach ($before as $row) {
+                QueryUtils::sqlStatementThrowException(
+                    "INSERT INTO globals (gl_name, gl_index, gl_value) VALUES (?, ?, ?)",
+                    [$row['gl_name'], $row['gl_index'], $row['gl_value']],
+                );
+            }
+        }
     }
 
     /**

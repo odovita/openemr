@@ -19,6 +19,7 @@ use OpenEMR\Common\Http\CurrentRequest;
 use OpenEMR\Common\Session\SessionUtil;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Core\OEGlobalsBag;
+use OpenEMR\Services\Recall\RecallBoardSettings;
 use OpenEMR\Services\Recall\RecallProgressType;
 use OpenEMR\Services\Recall\RecallService;
 
@@ -245,6 +246,14 @@ if (($_REQUEST['action'] == 'addRecall') || ($_REQUEST['add_new'])) {
         http_response_code(400);
         exit;
     }
+    // The form checks this too; this keeps a recall without a type out when the practice requires one.
+    if (
+        RecallBoardSettings::fromGlobals(OEGlobalsBag::getInstance())->requireType
+        && CurrentRequest::get()->request->getString('new_type') === ''
+    ) {
+        http_response_code(400);
+        exit;
+    }
     $MedEx->events->save_recall($targetPidInput, $_REQUEST);
     echo json_encode('saved');
     exit;
@@ -272,6 +281,18 @@ if ($_REQUEST['action'] == 'delete_Recall') {
 }
 
 $recallAction = CurrentRequest::get()->request->getString('action');
+// Practice-wide Recall Board settings, changed from the gear on the board.
+if ($recallAction === 'save_board_settings') {
+    CsrfUtils::checkCsrfInput(INPUT_POST, dieOnFail: true);
+    if (!AclMain::aclCheckCore('admin', 'super')) {
+        http_response_code(403);
+        exit;
+    }
+    (new RecallService())->saveBoardSettings(RecallBoardSettings::fromForm(CurrentRequest::get()->request->all()));
+    echo json_encode('saved');
+    exit;
+}
+
 if (($recallAction === 'complete_Recall') || ($recallAction === 'reopen_Recall')) {
     CsrfUtils::checkCsrfInput(INPUT_POST, dieOnFail: true);
     if (!AclMain::aclCheckCore('patients', 'appt', '', ['write', 'wsome'])) {
