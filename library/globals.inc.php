@@ -2076,6 +2076,27 @@ $GLOBALS_METADATA = [
             xl('Mark a recall as done when an appointment close to the recall date is scheduled. When off, recalls stay open until someone marks them done.')
         ],
 
+        'rcb_show_mail' => [
+            xl('Recall Board: Reminders by Mail'),
+            'bool',                           // data type
+            '1',                              // default
+            xl('Show the Postcards and Labels columns on the Recall Board, for practices that send recall reminders by mail.')
+        ],
+
+        'rcb_show_phone' => [
+            xl('Recall Board: Reminders by Phone'),
+            'bool',                           // data type
+            '1',                              // default
+            xl('Show the office phone column on the Recall Board, to log reminder calls and schedule appointments.')
+        ],
+
+        'rcb_require_type' => [
+            xl('Recall Board: Require a Recall Type'),
+            'bool',                           // data type
+            '0',                              // default
+            xl('Every new or edited recall needs a type from the Recall Type list.')
+        ],
+
 
     ],
     // Insurance Tab

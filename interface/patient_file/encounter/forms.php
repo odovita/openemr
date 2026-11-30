@@ -49,6 +49,7 @@ use OpenEMR\Services\EncounterService;
 use OpenEMR\Services\Questionnaire\AvailabilityContext;
 use OpenEMR\Services\Questionnaire\QuestionnaireAvailabilityService;
 use OpenEMR\Services\Questionnaire\QuestionnaireSurface;
+use OpenEMR\Services\Recall\RecallService;
 use OpenEMR\Services\UserService;
 
 $session = SessionWrapperFactory::getInstance()->getActiveSession();
@@ -922,6 +923,17 @@ if (OEGlobalsBag::getInstance()->getBoolean('google_signin_enabled') && !empty(O
         <?php } ?>
 
         <?php
+        // The patient's open recalls, so the provider can mark them done at the end of the visit.
+        if ($pass_sens_squad && $attendant_type === 'pid' && is_numeric($pid) && AclMain::aclCheckCore('patients', 'appt', '', ['write', 'wsome'])) {
+            $recallService = new RecallService();
+            echo $t->render('recall/encounter_open_recalls.html.twig', [
+                'openRecalls' => $recallService->openRecallsOfPatient((int) $pid),
+                'recallTypes' => $recallService->types(),
+                'saveUrl' => OEGlobalsBag::getInstance()->getWebRoot() . '/interface/main/messages/save.php',
+                'csrfToken' => CsrfUtils::collectCsrfToken(session: $session),
+            ]);
+        }
+
         if (
             $pass_sens_squad &&
             ($result = getFormByEncounter(

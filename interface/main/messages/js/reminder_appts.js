@@ -128,6 +128,12 @@ function add_this_recall(e) {
         isValid = false;
     }
 
+    // The practice can require a type on every recall (Recall Board settings).
+    if ($('#new_type').prop('required') && !$('#new_type').val()) {
+        errorMessage += '- ' + translations.type_required + '\n';
+        isValid = false;
+    }
+
     if (!isValid) {
         alert(errorMessage);
         if (e && e.preventDefault) {
@@ -354,6 +360,28 @@ function set_Recall_status(action, r_ID) {
 
 function complete_Recall(r_ID) {
     set_Recall_status('complete_Recall', r_ID);
+}
+
+/**
+ * Store the practice-wide Recall Board settings (admins only), then reload the board with its filters.
+ */
+function save_board_settings() {
+    var data = {
+        'action': 'save_board_settings',
+        'csrf_token_form': $("input[name='csrf_token_form']").first().val()
+    };
+    ['rcb_show_mail', 'rcb_show_phone', 'rcb_require_type'].forEach(function (name) {
+        if ($('#' + name).is(':checked')) {
+            data[name] = '1';
+        }
+    });
+    top.restoreSession();
+    $.post('save.php', data).done(function () {
+        top.restoreSession();
+        document.getElementById('rcb').submit();
+    }).fail(function () {
+        alert($('#rcb_settings').data('error'));
+    });
 }
 
 function reopen_Recall(r_ID) {

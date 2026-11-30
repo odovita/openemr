@@ -1,0 +1,59 @@
+{#
+ # The patient's open recalls on the encounter summary, each with a Done button, so the
+ # provider can close a recall at the end of the visit without opening the encounter form.
+ #
+ # @var openRecalls list<OpenEMR\Services\Recall\OpenRecall>
+ # @var recallTypes array<string, string> option_id => title of the recall types
+ # @var saveUrl string URL of interface/main/messages/save.php
+ # @var csrfToken string
+ #
+ # @package   OpenEMR
+ # @link      https://www.open-emr.org
+ # @author    Christoph Burnicki <christoph@cherrypielabs.com>
+ # @copyright Copyright (c) 2026 Christoph Burnicki <christoph@cherrypielabs.com>
+ # @license   https://github.com/openemr/openemr/blob/master/LICENSE GNU General Public License 3
+ #}
+{% if openRecalls is not empty %}
+<div id="encounter-open-recalls" class="card mb-2" data-save-url="{{ saveUrl|attr }}" data-csrf="{{ csrfToken|attr }}" data-error="{{ "The recall could not be marked done."|xla }}">
+    <div class="card-body p-2">
+        <h6 class="card-title mb-1">{{ "Open Recalls"|xlt }}</h6>
+        <p class="small text-muted mb-2">{{ "Mark a recall done if this visit took care of it."|xlt }}</p>
+        {% for recall in openRecalls %}
+        <div class="d-flex align-items-center mb-1" id="encounter-recall-{{ recall.id|attr }}">
+            <button type="button" class="btn btn-sm btn-success mr-2 encounter-recall-done" data-recall-id="{{ recall.id|attr }}">{{ "Done"|xlt }}</button>
+            <span>
+                {{ recall.dueDate|shortDate|text }}
+                {% if recall.type is not empty %}<b>{{ (recallTypes[recall.type] ?? recall.type)|text }}</b>{% endif %}
+                {{ recall.reason|text }}
+            </span>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+<script>
+    $(function () {
+        var box = $('#encounter-open-recalls');
+        box.on('click', '.encounter-recall-done', function () {
+            var button = $(this);
+            var recallId = button.data('recallId');
+            button.prop('disabled', true);
+            top.restoreSession();
+            $.post(box.data('saveUrl'), {
+                'action': 'complete_Recall',
+                'r_ID': recallId,
+                'csrf_token_form': box.data('csrf')
+            }).done(function () {
+                $('#encounter-recall-' + recallId).fadeOut(300, function () {
+                    $(this).remove();
+                    if (box.find('.encounter-recall-done').length === 0) {
+                        box.remove();
+                    }
+                });
+            }).fail(function () {
+                button.prop('disabled', false);
+                alert(box.data('error'));
+            });
+        });
+    });
+</script>
+{% endif %}

@@ -1961,6 +1961,11 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
                                 'initiallyCollapsed' => getUserSetting($id) == 0,
                                 'recalls' => $recallArr,
                                 'recallsAvailable' => ($count < 1 && empty($count2)) ? false : true,
+                                // "+" opens the recall form for this patient, like the Appointments card.
+                                'auth' => AclMain::aclCheckCore('patients', 'appt', '', ['write', 'wsome']),
+                                'btnLabel' => 'Add',
+                                'linkMethod' => 'javascript',
+                                'btnLink' => "top.left_nav.loadFrame('1', 'rcb', '../interface/main/messages/messages.php?go=addRecall')",
                                 'prependedInjection' => $dispatchResult->getPrependedInjection(),
                                 'appendedInjection' => $dispatchResult->getAppendedInjection(),
                             ]);
